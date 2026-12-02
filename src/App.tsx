@@ -225,7 +225,7 @@ function Workspace({ dark, toggleTheme }: { dark: boolean; toggleTheme: () => vo
       {tab === 'security' && owner?.role === 'owner' && <><StaffSettings /><TrustedDevices /></>}
       {tab === 'reports' && <ReportsWorkspace />}
       {tab === 'credit' && <CreditView />}
-      {tab === 'whatsapp' && <WhatsAppView onCustomers={() => navigate('customers')} />}
+      {tab === 'whatsapp' && <WhatsAppView isOwner={owner?.role === 'owner'} onCustomers={() => navigate('customers')} />}
       {['products', 'pos', 'inventory', 'orders', 'customers', 'suppliers', 'purchase-orders', 'sync'].includes(tab) && <CommerceView tab={tab} role={owner?.role} />}
       </Suspense></ErrorBoundary>
       <footer className="page-footer"><span>BROTHERS OUTFIT GALLERY <span className="footer-separator">/</span> STUDIO</span><span>A little more clarity. Every day.</span></footer>

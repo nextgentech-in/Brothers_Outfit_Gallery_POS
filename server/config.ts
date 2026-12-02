@@ -58,6 +58,7 @@ export const config = {
     environment: z.enum(['production', 'staging']).parse(env.DELHIVERY_ENV || 'production')
   },
   whatsapp: {
+    bridgeUrl: env.WA_BRIDGE_URL || '', bridgeToken: env.WA_BRIDGE_TOKEN || '',
     appSecret: env.WA_APP_SECRET || '',
     verifyToken: env.WA_WEBHOOK_VERIFY_TOKEN || '',
     paidTemplatesEnabled: env.WA_ALLOW_PAID_TEMPLATES === 'true',

@@ -2383,8 +2383,3 @@
 .purchase-order-layout > div, .purchase-order-layout select, .purchase-order-layout input { min-width: 0; max-width: 100%; }
 /* The decorative ambient blur extends past the right edge; clip it so pages never scroll sideways. */
 html,body{overflow-x:clip}
-.billing-held-actions{display:flex;gap:8px;flex:none}
-.billing-held-delete{color:#a12f2f;padding:10px 12px}
-.billing-held-delete:hover{background:#fff0ed;border-color:#e8b4ab}
-[data-theme=dark] .billing-held-delete{color:#f0a196}
-[data-theme=dark] .billing-held-delete:hover{background:#3a2522}

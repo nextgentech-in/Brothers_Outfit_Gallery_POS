@@ -1,3 +1,4 @@
+import { linkedReceipts } from './linkedWhatsApp.js';
 import { startBackupWorker } from './backup.js';
 import express from 'express';
 import { readFile } from 'node:fs/promises';
@@ -26,6 +27,13 @@ if (config.production) {
 } else {
   const { createServer: createViteServer } = await import('vite');
   const vite = await createViteServer({ root, server: { middlewareMode: true, ws: { server } }, appType: 'custom' });
+  app.get('/node_modules/vite/dist/client/env.mjs', async (_req, res, next) => {
+    try {
+      const result = await vite.transformRequest('/node_modules/vite/dist/client/env.mjs');
+      if (result) { res.type('application/javascript').send(result.code); return; }
+      next();
+    } catch (error) { next(error); }
+  });
   app.use(vite.middlewares);
   app.use(async (req, res, next) => {
     try { res.type('html').send(await vite.transformIndexHtml(req.originalUrl, await readFile(path.join(root, 'index.html'), 'utf8'))); }
@@ -36,12 +44,14 @@ server.listen(config.port, config.host, () => console.log(`Brothers Outfit Admin
 
 let deliveryWorkerBusy = false;
 const deliveryWorker = setInterval(async () => {
-  if (deliveryWorkerBusy || (!whatsappReady() && !customerMessagesReady())) return;
+  if (deliveryWorkerBusy || (!linkedReceipts && !whatsappReady() && !customerMessagesReady())) return;
   deliveryWorkerBusy = true;
   try {
     const db = firebase().db;
-    const pending = await db.collection('erp_syncLog').where('status', '==', 'awaiting_provider').limit(20).get();
-    for (const event of pending.docs) await deliverInvoice(db, event.id);
+    for (const status of [...(linkedReceipts ? ['awaiting_device'] : []), ...(whatsappReady() ? ['awaiting_provider'] : [])]) {
+      const pending = await db.collection('erp_syncLog').where('status', '==', status).limit(20).get();
+      for (const event of pending.docs) await deliverInvoice(db, event.id);
+    }
     await processCustomerMessages(db);
   } catch { /* A pending outbox record remains for the next attempt. */ }
   finally { deliveryWorkerBusy = false; }

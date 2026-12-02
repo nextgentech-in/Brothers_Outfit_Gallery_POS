@@ -1,5 +1,6 @@
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { config } from './config.js';
+import { linkedReceipts, sendLinkedReceipt } from './linkedWhatsApp.js';
 import { invoicePdf } from './invoicePdf.js';
 
 const phoneDigits = (phone: unknown) => {
@@ -44,12 +45,13 @@ export async function sendPdf(invoice: FirebaseFirestore.DocumentData & { id: st
 // The Firestore outbox is claimed before the provider call. An ambiguous
 // timeout is marked unknown for review rather than automatically sending twice.
 export async function deliverInvoice(db: Firestore, eventId: string) {
-  if (!whatsappReady()) return { status: 'awaiting_provider' };
+  if (!linkedReceipts && !whatsappReady()) return { status: 'awaiting_provider' };
   const ref = db.collection('erp_syncLog').doc(eventId);
   const claim = await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     const event = snap.data();
     if (!event || event.event !== 'invoice_delivery') return null;
+    if (event.provider === 'linked' ? !linkedReceipts : !whatsappReady()) return null;
     if (event.status === 'sent' || event.status === 'consent_missing' || event.status === 'unknown') return null;
     if (event.status === 'processing') {
       if (event.leaseUntil?.toMillis() > Date.now()) return null;
@@ -58,7 +60,7 @@ export async function deliverInvoice(db: Firestore, eventId: string) {
     }
     tx.update(ref, { status: 'processing', leaseUntil: new Date(Date.now() + 60_000),
       updatedAt: FieldValue.serverTimestamp() });
-    return { invoiceId: String(event.invoiceId || '') };
+    return { linked: event.provider === 'linked', invoiceId: String(event.invoiceId || '') };
   });
   if (!claim) return { status: 'skipped' };
   try {
@@ -68,13 +70,15 @@ export async function deliverInvoice(db: Firestore, eventId: string) {
       await ref.update({ status: 'consent_missing', leaseUntil: null, updatedAt: FieldValue.serverTimestamp() });
       return { status: 'consent_missing' };
     }
-    const providerMessageId = await sendPdf(invoice);
+    const providerMessageId = claim.linked
+      ? await sendLinkedReceipt(phoneDigits(invoice.customerPhone), invoice.id, invoicePdf(invoice))
+      : await sendPdf(invoice);
     await ref.update({ status: 'sent', providerMessageId, leaseUntil: null, sentAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp() });
     return { status: 'sent', providerMessageId };
   } catch (error) {
     const code = String((error as { code?: string }).code || 'provider_outcome_unknown');
-    const status = (error as { permanent?: boolean }).permanent ? 'failed' : 'unknown';
+    const status = claim.linked && code === 'device_offline' ? 'awaiting_device' : (error as { permanent?: boolean }).permanent ? 'failed' : 'unknown';
     await ref.update({ status, error: code, leaseUntil: null, updatedAt: FieldValue.serverTimestamp() });
     return { status, error: code };
   }

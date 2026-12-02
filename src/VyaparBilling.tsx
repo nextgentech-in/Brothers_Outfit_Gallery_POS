@@ -146,7 +146,7 @@ export function VyaparBilling({
   const [splitCredit, setSplitCredit] = useState('');
   const [creditDueDate, setCreditDueDate] = useState(() => dueDateAfter(7));
   const [creditWhatsAppOptIn, setCreditWhatsAppOptIn] = useState(false);
-  const [whatsappOptIn, setWhatsAppOptIn] = useState(true);
+  const [whatsappOptIn, setWhatsAppOptIn] = useState(false);
   const [cashTendered, setCashTendered] = useState('');
 
   // Table rows
@@ -277,7 +277,7 @@ export function VyaparBilling({
   }, [customers, customerSearchQuery]);
 
   function handleSelectCustomer(cust: CustomerItem) {
-    setWhatsAppOptIn(true);
+    setWhatsAppOptIn(false);
     setCreditWhatsAppOptIn(false);
     setCustomerExtras({});
     const selectedPhone = mobileNumber(cust.phone || '');
@@ -301,7 +301,7 @@ export function VyaparBilling({
   }
 
   function handlePhoneChange(value: string) {
-    setWhatsAppOptIn(true);
+    setWhatsAppOptIn(false);
     setCreditWhatsAppOptIn(false);
     setCustomerExtras({});
     setCustomerPhone(value);
@@ -532,7 +532,7 @@ export function VyaparBilling({
     setSplitCredit('');
     setCreditDueDate(dueDateAfter(7));
     setCreditWhatsAppOptIn(false);
-    setWhatsAppOptIn(true);
+    setWhatsAppOptIn(false);
     setInvoiceNumber(initialInvoiceNumber);
     setManualInvoiceNumber(false);
     setInvoiceDate(shopDate());
@@ -610,19 +610,6 @@ export function VyaparBilling({
     });
   }
 
-  const [deletingHeldId, setDeletingHeldId] = useState<string>();
-  // Held bills live only on this device, so deleting one never touches saved sales or stock.
-  async function deleteHeldBill(bill: HeldBill, customer: string, itemCount: number) {
-    if (!window.confirm(`Delete the held bill for ${customer} (${itemCount} item${itemCount === 1 ? '' : 's'})? This cannot be undone.`)) return;
-    setDeletingHeldId(bill.requestId); setError(''); setSuccess('');
-    try {
-      await onRemoveHeldBill(bill.requestId);
-      if (availableHeld.length <= 1) setHeldOpen(false);
-      setSuccess(`Held bill for ${customer} deleted.`);
-    } catch {
-      setError('Could not delete the held bill. Please try again.');
-    } finally { setDeletingHeldId(undefined); }
-  }
   function resumeBill(bill: HeldBill) {
     if (actionPending.current) return;
     if (hasDraft) {
@@ -658,7 +645,7 @@ export function VyaparBilling({
     setCashTendered(saved.cashTendered === undefined ? '' : String(saved.cashTendered));
     setCreditDueDate(saved.creditDueDate ?? dueDateAfter(7));
     setCreditWhatsAppOptIn(saved.creditWhatsAppOptIn === true);
-    setWhatsAppOptIn(saved.whatsappOptIn !== false);
+    setWhatsAppOptIn(saved.whatsappOptIn === true);
     setHeldOpen(false);
     setError('');
     setSuccess('Held bill opened. Review the items and payment before saving.');
@@ -862,13 +849,19 @@ export function VyaparBilling({
               <small>{items.length ? items.map(item => item.name || item.sku).join(', ') : 'No items yet'}</small>
               <small>{new Date(bill.queuedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</small>
             </div>
-            <div className="billing-held-actions">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <button type="button" className="button secondary" onClick={() => resumeBill(bill)}
                 aria-label={`Resume bill for ${saved.customerName || 'walk-in'}`}>Resume</button>
-              <button type="button" className="button secondary billing-held-delete" disabled={deletingHeldId === bill.requestId}
-                onClick={() => void deleteHeldBill(bill, saved.customerName || 'Walk-in', items.length)}
-                aria-label={`Delete held bill for ${saved.customerName || 'walk-in'}`} title="Delete held bill"><Trash2 size={16} /></button>
-            </div>
+              <button type="button" className="button secondary"
+                onClick={() => void onRemoveHeldBill(bill.requestId).then(() => {
+                  if (activeHeldId === bill.requestId) setActiveHeldId('');
+                }).catch(err => setError((err as Error).message || 'Could not delete held bill.'))}
+                aria-label={`Delete held bill for ${saved.customerName || 'walk-in'}`}
+                title="Delete held bill"
+                style={{ padding: '0 12px' }}>
+                <Trash2 size={16} />
+              </button>
+            </span>
           </li>;
         })}
       </ul>
