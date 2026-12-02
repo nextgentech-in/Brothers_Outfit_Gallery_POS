@@ -7,6 +7,32 @@ const phoneDigits = (phone: unknown) => {
   const normalized = digits.length === 10 ? `91${digits}` : digits;
   return /^\d{10,15}$/.test(normalized) ? normalized : '';
 };
+const inr = (value = 0) => '₹' + Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Format a WhatsApp message caption accompanying a customer's receipt PDF. */
+export function receiptCaption(invoice: FirebaseFirestore.DocumentData & { id: string }): string {
+  const lines = Array.isArray(invoice.lines) ? invoice.lines : [];
+  const subtotal = Number(invoice.subtotal ?? lines.reduce((sum: number, l: { price?: number; quantity?: number }) => sum + Number(l.price || 0) * Number(l.quantity || 0), 0));
+  const total = Number(invoice.total || 0);
+  const discount = Number(invoice.discount ?? Math.max(0, subtotal - total));
+  const customer = String(invoice.customerName || '').trim();
+  const payment = String(invoice.paymentMethod || '').trim();
+  const header = `*Brothers Outfit Gallery*\nInvoice: *${invoice.id}*`;
+  const greeting = customer ? `Hello ${customer}, thank you for shopping with us!` : 'Thank you for shopping with us!';
+  const itemLines = lines.slice(0, 15).map((l: { name?: string; sku?: string; quantity?: number; amount?: number; price?: number }) => {
+    const qty = Number(l.quantity || 0);
+    const lineAmount = Number(l.amount ?? Number(l.price || 0) * qty);
+    return `• ${l.name || l.sku || 'Item'} × ${qty}: ${inr(lineAmount)}`;
+  });
+  if (lines.length > 15) itemLines.push(`• ...and ${lines.length - 15} more item(s)`);
+  const summary = [
+    discount > 0 ? `Discount: -${inr(discount)}` : '',
+    `*Total: ${inr(total)}*`,
+    payment ? `Payment: ${payment.toUpperCase()}` : '',
+    Number(invoice.creditAmount) > 0 && invoice.creditDueDate ? `Udhar due (${invoice.creditDueDate}): ${inr(invoice.creditAmount)}` : ''
+  ].filter(Boolean).join('\n');
+  return [header, greeting, itemLines.join('\n'), summary, 'Your receipt PDF is attached above.'].filter(Boolean).join('\n\n');
+}
 const cloudReady = () => /^v\d+\.\d+$/.test(config.whatsapp.graphVersion) &&
   /^\d+$/.test(config.whatsapp.phoneNumberId) && Boolean(config.whatsapp.accessToken);
 export const whatsappReplyReady = () => cloudReady() && Boolean(config.whatsapp.appSecret && config.whatsapp.verifyToken);
@@ -70,7 +96,14 @@ export async function deliverInvoice(db: Firestore, eventId: string) {
       return { status: 'consent_missing' };
     }
     const providerMessageId = claim.linked
-      ? await (await import('./waDevice.js')).runDevice(db,{receipt:{phone:phoneDigits(invoice.customerPhone),id:invoice.id,pdf:invoicePdf(invoice)}})
+      ? await (await import('./waDevice.js')).runDevice(db, {
+          receipt: {
+            phone: phoneDigits(invoice.customerPhone),
+            id: invoice.id,
+            pdf: invoicePdf(invoice),
+            caption: receiptCaption(invoice)
+          }
+        })
       : await sendPdf(invoice);
     await ref.update({ status: 'sent', providerMessageId, leaseUntil: null, sentAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp() });

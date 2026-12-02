@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { firebase } from './firebase.js';
 
 export const deviceRouter = Router();
@@ -38,4 +39,35 @@ deviceRouter.post('/whatsapp/device/pair', async (_req,res) => {
     emit({state:'error',error:message.startsWith('Shop WhatsApp is busy') ? message :
       'Pairing did not finish. Check Firebase access and WhatsApp connectivity, then generate a fresh code.'});
   } finally { res.end(); }
+});
+
+const birthdayWishSchema = z.object({
+  phone: z.string().trim().min(10).max(20),
+  name: z.string().trim().max(120).optional(),
+  message: z.string().trim().min(1).max(2000).optional()
+}).strict();
+
+deviceRouter.post('/whatsapp/birthday-wish', async (req, res) => {
+  const parsed = birthdayWishSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: 'Valid mobile number and message are required.' }); return; }
+  const digits = parsed.data.phone.replace(/\D/g, '');
+  const recipient = digits.length === 10 ? `91${digits}` : digits;
+  if (!/^[1-9]\d{9,14}$/.test(recipient)) {
+    res.status(400).json({ error: 'Enter a valid 10-digit customer mobile number.' });
+    return;
+  }
+  const customerName = parsed.data.name || 'Valued Customer';
+  const text = parsed.data.message || [
+    `*Happy Birthday, ${customerName}!* 🎉`,
+    'Wishing you a wonderful day and a stylish year ahead from all of us at *Brothers Outfit Gallery*. 🎁✨'
+  ].join('\n\n');
+  try {
+    const { runDevice } = await import('./waDevice.js');
+    const messageId = await runDevice(firebase().db, { text: { phone: recipient, text } });
+    res.json({ sent: true, messageId });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Could not send birthday wish.';
+    const status = /Link shop|pairing|busy/i.test(msg) ? 409 : 503;
+    res.status(status).json({ error: msg });
+  }
 });

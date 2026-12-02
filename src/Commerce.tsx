@@ -10,7 +10,7 @@ import { paymentBreakdown, type PaymentPart } from '../shared/payments';
 import { stockValueRows } from '../shared/stockGst';
 import { askCoinReset } from './coinReset';
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, Check, Eye, FileDown, IndianRupee, LayoutGrid, List, MessageCircle, PackagePlus, Plus, Printer, RefreshCw, Search, ShoppingBag, Volume2 } from 'lucide-react';
+import { ArrowRight, Check, Eye, FileDown, Gift, IndianRupee, LayoutGrid, List, MessageCircle, PackagePlus, Plus, Printer, RefreshCw, Search, ShoppingBag, Volume2 } from 'lucide-react';
 import { BarcodeBatch } from './BarcodeBatch';
 import { BarcodeLabel, type LabelProduct } from './BarcodeLabel';
 import { ProductEditor, type ProductEditInput } from './ProductEditor';
@@ -445,6 +445,20 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const [orderPayments, setOrderPayments] = useState<Record<string, string>>({});
   const [orderMethods, setOrderMethods] = useState<Record<string, 'cash' | 'upi' | 'card'>>({});
   const [receiveBusy, setReceiveBusy] = useState<string | null>(null);
+  const [wishBusy, setWishBusy] = useState('');
+
+  async function sendBirthdayWish(customer: Customer) {
+    if (wishBusy) return;
+    setWishBusy(customer.id); setError(''); setNotice('');
+    try {
+      await send('whatsapp/birthday-wish', { phone: customer.phone, name: customer.fullName });
+      setNotice(`Birthday wish sent on WhatsApp to ${customer.fullName || customer.phone}.`);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setWishBusy('');
+    }
+  }
 
   const [draftReady, setDraftReady] = useState(false);
   useEffect(() => {
@@ -909,7 +923,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
         <td>{displayBirthDate(customer.dateOfBirth)}{customer.dateOfBirth && customer.dateOfBirth.slice(5) === today.slice(5) && <small className="birthday-today">Birthday today</small>}</td>
         <td><span className={customer.birthdayOffersOptIn ? 'credit-green' : 'muted'}>{customer.birthdayOffersOptIn ? 'Opted in' : 'Not opted in'}</span></td>
         <td><strong>{(customer.coinBalance ?? 0).toLocaleString('en-IN')} coins</strong><small>{customer.rewardRule ? `${customer.rewardRule.rate}% on every bill` : 'Default earn rate'}</small>{role !== 'cashier' && (customer.coinBalance ?? 0) > 0 && mobileNumber(customer.phone) && <button type="button" className="button secondary sm coin-reset-button" onClick={() => { const choice = askCoinReset(customer); if (choice) void act('customers/coins/reset', { requestId: requestId(), phone: customer.phone, ...(choice.coins ? { coins: choice.coins } : {}) }, choice.label); }}><RefreshCw size={13} />Reset coins</button>}</td>
-        <td><button type="button" className="button secondary" onClick={()=>{history.pushState(null,'',`/orders?phone=${encodeURIComponent(customer.phone)}`);window.dispatchEvent(new PopStateEvent('popstate'));}}>Bills</button><button type="button" className="button secondary" disabled={role==='cashier' || !mobileNumber(customer.phone)} onClick={() => setEditCustomer(customer)}>Edit</button><button type="button" className="button secondary customer-whatsapp-action" disabled={!mobileNumber(customer.phone)} onClick={() => setMessageCustomer(customer)} aria-label={`WhatsApp ${customer.fullName || customer.phone || 'customer'}`}><MessageCircle size={16} />WhatsApp</button>{canManage && <button type="button" className="button secondary danger-action" disabled={!customer.sources?.includes('pos') || !customer.customerKey} title={customer.sources?.includes('pos') ? 'Delete this POS customer profile' : 'Website accounts are managed on the website'} onClick={() => setDeleteCustomer(customer)} aria-label={`Delete ${customer.fullName || customer.phone || 'customer'}`}>Delete</button>}{!mobileNumber(customer.phone) && <small>Valid mobile number needed</small>}</td>
+        <td><button type="button" className="button secondary" onClick={()=>{history.pushState(null,'',`/orders?phone=${encodeURIComponent(customer.phone)}`);window.dispatchEvent(new PopStateEvent('popstate'));}}>Bills</button><button type="button" className="button secondary" disabled={role==='cashier' || !mobileNumber(customer.phone)} onClick={() => setEditCustomer(customer)}>Edit</button><button type="button" className="button secondary customer-whatsapp-action" disabled={!mobileNumber(customer.phone)} onClick={() => setMessageCustomer(customer)} aria-label={`WhatsApp ${customer.fullName || customer.phone || 'customer'}`}><MessageCircle size={16} />WhatsApp</button>{role !== 'cashier' && mobileNumber(customer.phone) && customer.dateOfBirth && <button type="button" className={`button ${customer.dateOfBirth.slice(5) === today.slice(5) ? 'primary' : 'secondary'}`} disabled={wishBusy === customer.id} onClick={() => void sendBirthdayWish(customer)} title="Send birthday wish automatically via linked shop WhatsApp"><Gift size={15} />{wishBusy === customer.id ? 'Sending…' : 'Birthday wish'}</button>}{canManage && <button type="button" className="button secondary danger-action" disabled={!customer.sources?.includes('pos') || !customer.customerKey} title={customer.sources?.includes('pos') ? 'Delete this POS customer profile' : 'Website accounts are managed on the website'} onClick={() => setDeleteCustomer(customer)} aria-label={`Delete ${customer.fullName || customer.phone || 'customer'}`}>Delete</button>}{!mobileNumber(customer.phone) && <small>Valid mobile number needed</small>}</td>
       </tr>)}{shownCustomers.length === 0 && <tr><td colSpan={7}>No customers match the selected filters.</td></tr>}</tbody></table></div></div>}
     {tab === 'purchase-orders' && <>
       <PurchaseReceive mode="order" products={products} suppliers={suppliers} onSuppliersChanged={() => void load()} receive={async input => {
