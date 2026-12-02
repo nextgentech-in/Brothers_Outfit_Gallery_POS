@@ -8,6 +8,7 @@ export function memoryFirestore(db: Firestore) {
     if (value === undefined) throw new Error('Firestore cannot store undefined.');
     if (value instanceof FieldValue && value.isEqual(FieldValue.serverTimestamp())) return timestamp(new Date());
     if (value instanceof Date) return timestamp(value);
+    if (Buffer.isBuffer(value)) return Buffer.from(value);
     if (Array.isArray(value)) return value.map(stored);
     if (value && typeof value === 'object' && !value.toMillis) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, stored(item)]));
     return value;
@@ -20,10 +21,11 @@ export function memoryFirestore(db: Firestore) {
     return result;
   }
   function timestamp(date: Date) { return { toDate: () => date, toMillis: () => date.getTime() }; }
-  const snapshot = (ref: Ref) => ({ id: ref.id, ref, exists: records.has(ref.path), data: () => records.get(ref.path) });
+  const snapshot = (ref: Ref) => ({ id: ref.id, ref, exists: records.has(ref.path), get: (key: string) => records.get(ref.path)?.[key], data: () => records.get(ref.path) });
   class Ref {
     constructor(public path: string) {}
     get id() { return this.path.split('/').at(-1)!; }
+    collection(name: string) { return new Query(this.path + '/' + name); }
     async get() { return snapshot(this); }
     async set(data: Record<string, unknown>) { records.set(this.path, stored(data)); }
     async update(data: Record<string, unknown>) { assert.ok(records.has(this.path)); records.set(this.path, merged(records.get(this.path), data)); }
@@ -50,6 +52,7 @@ export function memoryFirestore(db: Firestore) {
       return { docs, size: docs.length, empty: !docs.length };
     }
   }
+  if (typeof db.getAll === 'function') mock.method(db,'getAll',(...refs: Ref[]) => Promise.all(refs.map(ref=>ref.get())));
   mock.method(db, 'collection', (path: string) => new Query(path));
   if (typeof (db as { batch?: unknown }).batch === 'function') mock.method(db, 'batch', () => { const ops: (() => void)[] = []; return {
     delete(ref: Ref) { ops.push(() => records.delete(ref.path)); },

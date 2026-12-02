@@ -1,6 +1,5 @@
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { config } from './config.js';
-import { linkedReceipts, sendLinkedReceipt } from './linkedWhatsApp.js';
 import { invoicePdf } from './invoicePdf.js';
 
 const phoneDigits = (phone: unknown) => {
@@ -45,13 +44,12 @@ export async function sendPdf(invoice: FirebaseFirestore.DocumentData & { id: st
 // The Firestore outbox is claimed before the provider call. An ambiguous
 // timeout is marked unknown for review rather than automatically sending twice.
 export async function deliverInvoice(db: Firestore, eventId: string) {
-  if (!linkedReceipts && !whatsappReady()) return { status: 'awaiting_provider' };
   const ref = db.collection('erp_syncLog').doc(eventId);
   const claim = await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     const event = snap.data();
     if (!event || event.event !== 'invoice_delivery') return null;
-    if (event.provider === 'linked' ? !linkedReceipts : !whatsappReady()) return null;
+    if (event.provider !== 'linked' && !whatsappReady()) return { waiting: true } as const;
     if (event.status === 'sent' || event.status === 'consent_missing' || event.status === 'unknown') return null;
     if (event.status === 'processing') {
       if (event.leaseUntil?.toMillis() > Date.now()) return null;
@@ -63,6 +61,7 @@ export async function deliverInvoice(db: Firestore, eventId: string) {
     return { linked: event.provider === 'linked', invoiceId: String(event.invoiceId || '') };
   });
   if (!claim) return { status: 'skipped' };
+  if ('waiting' in claim) return { status: 'awaiting_provider' };
   try {
     const invoiceSnap = await db.collection('erp_invoices').doc(claim.invoiceId).get();
     const invoice = { id: invoiceSnap.id, ...(invoiceSnap.data() || {}) } as FirebaseFirestore.DocumentData & { id: string };
@@ -71,14 +70,14 @@ export async function deliverInvoice(db: Firestore, eventId: string) {
       return { status: 'consent_missing' };
     }
     const providerMessageId = claim.linked
-      ? await sendLinkedReceipt(phoneDigits(invoice.customerPhone), invoice.id, invoicePdf(invoice))
+      ? await (await import('./waDevice.js')).runDevice(db,{receipt:{phone:phoneDigits(invoice.customerPhone),id:invoice.id,pdf:invoicePdf(invoice)}})
       : await sendPdf(invoice);
     await ref.update({ status: 'sent', providerMessageId, leaseUntil: null, sentAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp() });
     return { status: 'sent', providerMessageId };
   } catch (error) {
     const code = String((error as { code?: string }).code || 'provider_outcome_unknown');
-    const status = claim.linked && code === 'device_offline' ? 'awaiting_device' : (error as { permanent?: boolean }).permanent ? 'failed' : 'unknown';
+    const status = (error as { permanent?: boolean }).permanent ? 'failed' : 'unknown';
     await ref.update({ status, error: code, leaseUntil: null, updatedAt: FieldValue.serverTimestamp() });
     return { status, error: code };
   }

@@ -12,7 +12,6 @@ import { z } from 'zod';
 import { toSVG } from '@bwip-js/node';
 import { firebase } from './firebase.js';
 import { invoicePdf } from './invoicePdf.js';
-import { linkedReceipts } from './linkedWhatsApp.js';
 import { deliverInvoice, whatsappReplyReady } from './whatsapp.js';
 import { customerBillUrl } from './billLink.js';
 import { customerKey } from './customerIdentity.js';
@@ -452,14 +451,14 @@ commerceRouter.post('/sync/retry', async (req, res) => {
       const snap = await tx.get(ref);
       if (!snap.exists || snap.data()?.event !== 'invoice_delivery') throw Object.assign(new Error('Delivery event not found.'), { status: 404 });
       const event = snap.data()!;
-      if (!['failed', 'awaiting_provider', 'awaiting_device'].includes(event.status)) {
+      if (!['failed', 'awaiting_provider'].includes(event.status)) {
         throw Object.assign(new Error('Only failed or pending deliveries can be retried.'), { status: 409 });
       }
       const invoice = await tx.get(db.collection('erp_invoices').doc(String(event.invoiceId || '')));
       if (!invoice.exists || invoice.data()?.whatsappOptIn !== true) {
         throw Object.assign(new Error('Customer receipt consent is missing.'), { status: 409 });
       }
-      tx.update(ref, { status: event.provider === 'linked' ? 'awaiting_device' : 'awaiting_provider', retryCount: Number(event.retryCount || 0) + 1,
+      tx.update(ref, { status: 'awaiting_provider', retryCount: Number(event.retryCount || 0) + 1,
         error: null, updatedAt: FieldValue.serverTimestamp() });
       return { eventId: input.eventId, queued: true };
     });
@@ -792,6 +791,8 @@ commerceRouter.post('/pos/sale', async (req, res) => {
   try {
     const input = parsed.data, db = firebase().db;
     const result = await idempotent(db, 'pos_sale', input.requestId, input, async tx => {
+      const linked = Boolean(input.whatsappOptIn && input.customerPhone &&
+        (await tx.get(db.collection('erp_privateDevices').doc('whatsapp'))).data()?.linked);
       const customerError = billingCustomerError(input.customerName || '', input.customerPhone || '');
       if (customerError) throw Object.assign(new Error(customerError), { status: 422 });
       const identity = customerKey(input.customerPhone, '');
@@ -946,7 +947,7 @@ commerceRouter.post('/pos/sale', async (req, res) => {
         ...(creditState ? { creditDueDate: input.creditDueDate } : {})
       });
       tx.create(db.collection('erp_syncLog').doc(`invoice_${hash(input.requestId)}`), { event: 'invoice_delivery',
-        source: 'pos', provider: linkedReceipts ? 'linked' : 'meta', status: input.whatsappOptIn && input.customerPhone ? (linkedReceipts ? 'awaiting_device' : 'awaiting_provider') : 'consent_missing',
+        source: 'pos', provider: linked ? 'linked' : 'meta', status: input.whatsappOptIn && input.customerPhone ? 'awaiting_provider' : 'consent_missing',
         invoiceId, retryCount: 0, createdAt: FieldValue.serverTimestamp()
       });
       return { orderId, invoiceId, issuedAt: issuedDate.toISOString(), total, channel: 'POS', rewards, lines: pricedLines, ...settlement };

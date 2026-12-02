@@ -1,4 +1,3 @@
-import { linkedReceipts } from './linkedWhatsApp.js';
 import { startBackupWorker } from './backup.js';
 import express from 'express';
 import { readFile } from 'node:fs/promises';
@@ -44,14 +43,12 @@ server.listen(config.port, config.host, () => console.log(`Brothers Outfit Admin
 
 let deliveryWorkerBusy = false;
 const deliveryWorker = setInterval(async () => {
-  if (deliveryWorkerBusy || (!linkedReceipts && !whatsappReady() && !customerMessagesReady())) return;
+  if (deliveryWorkerBusy || (!whatsappReady() && !customerMessagesReady())) return;
   deliveryWorkerBusy = true;
   try {
     const db = firebase().db;
-    for (const status of [...(linkedReceipts ? ['awaiting_device'] : []), ...(whatsappReady() ? ['awaiting_provider'] : [])]) {
-      const pending = await db.collection('erp_syncLog').where('status', '==', status).limit(20).get();
-      for (const event of pending.docs) await deliverInvoice(db, event.id);
-    }
+    const pending = await db.collection('erp_syncLog').where('status', '==', 'awaiting_provider').limit(20).get();
+    for (const event of pending.docs) await deliverInvoice(db, event.id);
     await processCustomerMessages(db);
   } catch { /* A pending outbox record remains for the next attempt. */ }
   finally { deliveryWorkerBusy = false; }
