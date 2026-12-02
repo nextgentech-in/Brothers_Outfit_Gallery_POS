@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { colorName } from './colors.js';
 const identity = z.string().trim().min(1).max(100).regex(/^[\w.:-]+$/);
-export const MAX_PURCHASE_LINES = 150;
+export const MAX_PURCHASE_LINES = 1000;
 const money = z.number().finite().min(0).max(10000000).refine(n => Math.abs(n * 100 - Math.round(n * 100)) < 0.00001, 'Use two decimal places.');
 export const purchaseLineSchema = z.object({ productId: identity.optional(), sku: identity, quantity: z.number().int().min(1).max(10000), unitCost: money,
   salePrice: money.optional(), mrp: money.optional(),
