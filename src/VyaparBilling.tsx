@@ -610,6 +610,19 @@ export function VyaparBilling({
     });
   }
 
+  const [deletingHeldId, setDeletingHeldId] = useState<string>();
+  // Held bills live only on this device, so deleting one never touches saved sales or stock.
+  async function deleteHeldBill(bill: HeldBill, customer: string, itemCount: number) {
+    if (!window.confirm(`Delete the held bill for ${customer} (${itemCount} item${itemCount === 1 ? '' : 's'})? This cannot be undone.`)) return;
+    setDeletingHeldId(bill.requestId); setError(''); setSuccess('');
+    try {
+      await onRemoveHeldBill(bill.requestId);
+      if (availableHeld.length <= 1) setHeldOpen(false);
+      setSuccess(`Held bill for ${customer} deleted.`);
+    } catch {
+      setError('Could not delete the held bill. Please try again.');
+    } finally { setDeletingHeldId(undefined); }
+  }
   function resumeBill(bill: HeldBill) {
     if (actionPending.current) return;
     if (hasDraft) {
@@ -849,8 +862,13 @@ export function VyaparBilling({
               <small>{items.length ? items.map(item => item.name || item.sku).join(', ') : 'No items yet'}</small>
               <small>{new Date(bill.queuedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</small>
             </div>
-            <button type="button" className="button secondary" onClick={() => resumeBill(bill)}
-              aria-label={`Resume bill for ${saved.customerName || 'walk-in'}`}>Resume</button>
+            <div className="billing-held-actions">
+              <button type="button" className="button secondary" onClick={() => resumeBill(bill)}
+                aria-label={`Resume bill for ${saved.customerName || 'walk-in'}`}>Resume</button>
+              <button type="button" className="button secondary billing-held-delete" disabled={deletingHeldId === bill.requestId}
+                onClick={() => void deleteHeldBill(bill, saved.customerName || 'Walk-in', items.length)}
+                aria-label={`Delete held bill for ${saved.customerName || 'walk-in'}`} title="Delete held bill"><Trash2 size={16} /></button>
+            </div>
           </li>;
         })}
       </ul>
