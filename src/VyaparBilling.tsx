@@ -146,7 +146,7 @@ export function VyaparBilling({
   const [splitCredit, setSplitCredit] = useState('');
   const [creditDueDate, setCreditDueDate] = useState(() => dueDateAfter(7));
   const [creditWhatsAppOptIn, setCreditWhatsAppOptIn] = useState(false);
-  const [whatsappOptIn, setWhatsAppOptIn] = useState(false);
+  const [whatsappOptIn, setWhatsAppOptIn] = useState(true);
   const [cashTendered, setCashTendered] = useState('');
 
   // Table rows
@@ -277,7 +277,7 @@ export function VyaparBilling({
   }, [customers, customerSearchQuery]);
 
   function handleSelectCustomer(cust: CustomerItem) {
-    setWhatsAppOptIn(false);
+    setWhatsAppOptIn(true);
     setCreditWhatsAppOptIn(false);
     setCustomerExtras({});
     const selectedPhone = mobileNumber(cust.phone || '');
@@ -301,7 +301,6 @@ export function VyaparBilling({
   }
 
   function handlePhoneChange(value: string) {
-    setWhatsAppOptIn(false);
     setCreditWhatsAppOptIn(false);
     setCustomerExtras({});
     setCustomerPhone(value);
@@ -310,12 +309,14 @@ export function VyaparBilling({
     if (knownPhone.current && normalized !== knownPhone.current) {
       setCustomerName('');
       setCustomerDateOfBirth('');
+      setWhatsAppOptIn(true);
       knownPhone.current = '';
     }
     const match = normalized && customers.find(customer => mobileNumber(customer.phone) === normalized);
     if (match) {
       setCustomerName(match.fullName);
       setCustomerDateOfBirth(match.dateOfBirth ?? '');
+      setWhatsAppOptIn(true);
       knownPhone.current = normalized;
     }
   }
@@ -532,7 +533,7 @@ export function VyaparBilling({
     setSplitCredit('');
     setCreditDueDate(dueDateAfter(7));
     setCreditWhatsAppOptIn(false);
-    setWhatsAppOptIn(false);
+    setWhatsAppOptIn(true);
     setInvoiceNumber(initialInvoiceNumber);
     setManualInvoiceNumber(false);
     setInvoiceDate(shopDate());
@@ -658,7 +659,7 @@ export function VyaparBilling({
     setCashTendered(saved.cashTendered === undefined ? '' : String(saved.cashTendered));
     setCreditDueDate(saved.creditDueDate ?? dueDateAfter(7));
     setCreditWhatsAppOptIn(saved.creditWhatsAppOptIn === true);
-    setWhatsAppOptIn(saved.whatsappOptIn === true);
+    setWhatsAppOptIn(saved.whatsappOptIn !== false);
     setHeldOpen(false);
     setError('');
     setSuccess('Held bill opened. Review the items and payment before saving.');
