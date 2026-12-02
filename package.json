@@ -26,11 +26,14 @@
   },
   "dependencies": {
     "@bwip-js/node": "^4.11.4",
+    "baileys": "7.0.0",
     "express": "5.2.1",
     "express-rate-limit": "8.7.2",
     "firebase-admin": "14.5.0",
     "helmet": "8.3.0",
     "lucide-react": "1.65.0",
+    "pino": "10.4.0",
+    "qrcode": "1.5.4",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "zod": "4.6.7"
@@ -43,6 +46,7 @@
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "@vitejs/plugin-react": "6.1.0",

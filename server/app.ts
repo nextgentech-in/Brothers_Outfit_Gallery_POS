@@ -1,4 +1,4 @@
-import { linkedRouter } from './linkedWhatsApp.js';
+import { deviceRouter } from './waDeviceRoutes.js';
 import { backupRouter } from './backup.js';
 import { shippingRouter } from './shipping.js';
 import { staffRouter } from './staff.js';
@@ -216,7 +216,7 @@ export function createApp(options: AppOptions = {}) {
     catch { res.status(503).json({ error: 'Dashboard data is unavailable. Check the server connection to the shared database.' }); }
   });
   app.use('/api', (req, res, next) => ['GET', 'HEAD', 'OPTIONS'].includes(req.method) ? next() : csrf(req, res, next));
-  app.use('/api', linkedRouter);
+  app.use('/api', deviceRouter);
   app.use('/api', commerceRouter);
   app.use('/api', creditRouter);
   app.use('/api', purchasesRouter);

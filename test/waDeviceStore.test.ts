@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Firestore } from 'firebase-admin/firestore';
+import { deviceSession } from '../server/waDeviceStore.js';
+import { memoryFirestore } from './memoryFirestore.js';
+
+test('linked login and all initial prekeys survive independent requests with exclusive ownership',async () => {
+  const db = new Firestore({projectId:'demo-whatsapp'});
+  const {records} = memoryFirestore(db);
+  const first = await deviceSession(db,true);
+  await assert.rejects(deviceSession(db,true),/busy/);
+  const bytes = Buffer.from('private fixture');
+  const pre = Object.fromEntries(Array.from({length:812},(_,i)=>[String(i),{public:bytes,private:bytes}]));
+  await first.auth.keys.set({'pre-key':pre});
+  first.auth.creds.me = {id:'123@s.whatsapp.net'};
+  await first.save(); await first.mark(true); await first.release();
+  assert.ok(records.size < 20);
+  const second = await deviceSession(db,false);
+  assert.equal(second.auth.creds.me?.id,'123@s.whatsapp.net');
+  const keys = await second.auth.keys.get('pre-key',['0','811','999']);
+  assert.deepEqual(Buffer.from(keys['811'].private),bytes);
+  assert.equal(keys['999'],undefined);
+  await second.auth.keys.set({'pre-key':{'811':null}});
+  assert.equal((await second.auth.keys.get('pre-key',['811']))['811'],undefined);
+  await second.mark(false); await second.release();
+  await assert.rejects(deviceSession(db,false),/Link shop/);
+  const fresh = await deviceSession(db,true);
+  assert.equal(fresh.auth.creds.me,undefined);
+  await fresh.release();
+});
