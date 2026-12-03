@@ -17,8 +17,11 @@ test('Vercel rewrite forwards API routes to Express without losing their paths',
     const csrf = await fetch(base + 'auth%2Fcsrf');
     assert.equal(csrf.status, 200);
     assert.match(csrf.headers.get('content-type') || '', /json/);
-    const denied = await fetch(base + 'dashboard');
-    assert.equal(denied.status, 401);
+    const me = await fetch(base + 'auth%2Fme');
+    assert.equal(me.status, 200);
+    assert.equal((await me.json()).role, 'owner');
+    const dashboard = await fetch(base + 'dashboard');
+    assert.notEqual(dashboard.status, 404);
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

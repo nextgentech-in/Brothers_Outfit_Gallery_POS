@@ -5,7 +5,9 @@ import { noRewards } from '../shared/rewards.js';
 const decimal = z.number().finite().min(0).refine(number => Math.abs(number * 100 - Math.round(number * 100)) < 0.00001);
 export const rewardRuleSchema = z.object({
   rate: decimal.refine(number => number <= 100),
-  minimum: decimal.refine(number => number <= 10_000_000)
+  minimum: decimal.refine(number => number <= 10_000_000),
+  coinValue: decimal.refine(number => number > 0 && number <= 10_000).optional(),
+  maxRedeemPercent: decimal.refine(number => number <= 100).optional()
 }).strict();
 
 export function configuredRewardRule(value: unknown) {

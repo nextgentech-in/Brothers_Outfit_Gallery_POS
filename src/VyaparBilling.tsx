@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { readAdmin } from './adminApi';
-import { earnedPoints, type RewardRule } from '../shared/rewards';
+import { coinDiscountPaise, earnedPoints, redeemablePoints, type RewardRule } from '../shared/rewards';
 import { priceBillLine, setBillTotal } from '../shared/billPricing';
 import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { Plus, Trash2, Search, Share2, Check, Calendar, Clock, Coins, Gift, Phone, User, Banknote, QrCode, CreditCard, Pause } from 'lucide-react';
@@ -148,6 +148,7 @@ export function VyaparBilling({
   const [creditWhatsAppOptIn, setCreditWhatsAppOptIn] = useState(false);
   const [whatsappOptIn, setWhatsAppOptIn] = useState(true);
   const [cashTendered, setCashTendered] = useState('');
+  const [redeemCoinsInput, setRedeemCoinsInput] = useState('0');
 
   // Table rows
   const [rows, setRows] = useState<BillRow[]>([createEmptyRow('row-1')]);
@@ -279,6 +280,7 @@ export function VyaparBilling({
   function handleSelectCustomer(cust: CustomerItem) {
     setWhatsAppOptIn(true);
     setCreditWhatsAppOptIn(false);
+    setRedeemCoinsInput('0');
     setCustomerExtras({});
     const selectedPhone = mobileNumber(cust.phone || '');
     if (selectedPhone !== phone) setRewardAttempt(attempt => attempt + 1);
@@ -310,6 +312,7 @@ export function VyaparBilling({
       setCustomerName('');
       setCustomerDateOfBirth('');
       setWhatsAppOptIn(true);
+      setRedeemCoinsInput('0');
       knownPhone.current = '';
     }
     const match = normalized && customers.find(customer => mobileNumber(customer.phone) === normalized);
@@ -317,6 +320,7 @@ export function VyaparBilling({
       setCustomerName(match.fullName);
       setCustomerDateOfBirth(match.dateOfBirth ?? '');
       setWhatsAppOptIn(true);
+      setRedeemCoinsInput('0');
       knownPhone.current = normalized;
     }
   }
@@ -491,8 +495,26 @@ export function VyaparBilling({
   };
   const splitAllocated = Math.round(Object.values(splitAmounts).reduce((sum, amount) => sum + amount, 0) * 100) / 100;
   const hasCreditPayment = paymentMethod === 'credit' || (paymentMethod === 'split' && splitAmounts.credit > 0);
-  const amountDue = totals.totalAmount;
-  const pointsToEarn = rewards ? earnedPoints(amountDue, rewards.rule) : 0;
+  const availableCoins = phone && rewards ? Math.max(0, rewards.balance) : 0;
+  const preRedeemTotal = totals.totalAmount;
+  const maxRedeemCoins = phone && rewards && !hasGift ? redeemablePoints(availableCoins, preRedeemTotal, rewards.rule) : 0;
+  const rawRedeem = redeemCoinsInput.trim() === '' ? 0 : Number(redeemCoinsInput);
+  const redeemError = !phone || hasGift || rawRedeem === 0
+    ? ''
+    : !Number.isInteger(rawRedeem) || rawRedeem < 0
+      ? 'Enter a whole number of coins (0 or more).'
+      : !rewards
+        ? 'Checking customer coin balance…'
+        : rawRedeem > availableCoins
+          ? `Only ${availableCoins} coins available.`
+          : rawRedeem > maxRedeemCoins
+            ? `Maximum ${maxRedeemCoins} coins allowed for this bill.`
+            : '';
+  const activeRedeemCoins = !phone || !rewards || hasGift || redeemError ? 0 : rawRedeem;
+  const coinDiscount = activeRedeemCoins > 0 ? coinDiscountPaise(activeRedeemCoins, rewards?.rule) / 100 : 0;
+  const amountDue = Math.max(0, Math.round((preRedeemTotal * 100 - coinDiscount * 100)) / 100);
+  const remainingCoinsPreview = Math.max(0, availableCoins - activeRedeemCoins);
+  const pointsToEarn = rewards && !hasGift ? earnedPoints(amountDue, rewards.rule) : 0;
   const splitRemaining = Math.round((amountDue - splitAllocated) * 100) / 100;
   const cashPortion = paymentMethod === 'split' ? splitAmounts.cash : amountDue;
 
@@ -534,6 +556,7 @@ export function VyaparBilling({
     setCreditDueDate(dueDateAfter(7));
     setCreditWhatsAppOptIn(false);
     setWhatsAppOptIn(true);
+    setRedeemCoinsInput('0');
     setInvoiceNumber(initialInvoiceNumber);
     setManualInvoiceNumber(false);
     setInvoiceDate(shopDate());
@@ -558,7 +581,8 @@ export function VyaparBilling({
         rows: rows.filter(row => row.productId), customerName, customerPhone, customerDateOfBirth, ...customerExtras,
         invoiceNumber: manualInvoiceNumber ? invoiceNumber : undefined, invoiceDate, invoiceTime,
         paymentMethod, split: { cash: splitCash, upi: splitUpi, card: splitCard, credit: splitCredit },
-        cashTendered, creditDueDate, creditWhatsAppOptIn, whatsappOptIn
+        cashTendered, creditDueDate, creditWhatsAppOptIn, whatsappOptIn,
+        redeemCoins: Math.max(0, Math.floor(Number(redeemCoinsInput || 0)))
       };
       await onHoldBill({ requestId, queuedAt: new Date().toISOString(), draft });
       resetBill(true);
@@ -660,6 +684,9 @@ export function VyaparBilling({
     setCreditDueDate(saved.creditDueDate ?? dueDateAfter(7));
     setCreditWhatsAppOptIn(saved.creditWhatsAppOptIn === true);
     setWhatsAppOptIn(saved.whatsappOptIn !== false);
+    const restoredCoins = 'redeemCoins' in saved ? saved.redeemCoins : 'redeemPoints' in saved ? saved.redeemPoints : 0;
+    setRedeemCoinsInput(String(restoredCoins ?? 0));
+    setRewardAttempt(attempt => attempt + 1);
     setHeldOpen(false);
     setError('');
     setSuccess('Held bill opened. Review the items and payment before saving.');
@@ -711,6 +738,14 @@ export function VyaparBilling({
       setError('Choose an in-stock product for each row and check its quantity and MRP.');
       return;
     }
+    if (redeemError) {
+      setError(redeemError);
+      return;
+    }
+    if (activeRedeemCoins > 0 && !online) {
+      setError('Reconnect to redeem coins.');
+      return;
+    }
     const payments = paymentMethod === 'split' ? [
       { method: 'cash' as const, amount: splitAmounts.cash },
       { method: 'upi' as const, amount: splitAmounts.upi },
@@ -747,6 +782,7 @@ export function VyaparBilling({
       creditDueDate: hasCreditPayment ? creditDueDate : undefined,
       creditWhatsAppOptIn: hasCreditPayment ? creditWhatsAppOptIn : undefined,
       whatsappOptIn: Boolean(mobileNumber(customerPhone)) && whatsappOptIn,
+      redeemPoints: activeRedeemCoins > 0 ? activeRedeemCoins : undefined,
       discount: totals.totalDiscount,
       paymentMethod,
       payments,
@@ -1420,15 +1456,48 @@ export function VyaparBilling({
                 <span>− ₹{totals.totalDiscount.toFixed(2)}</span>
               </div>
             )}
+            <div className="vyapar-summary-line redeem-coins-row">
+              <div className="redeem-coins-label">
+                <label htmlFor="billing-redeem-coins"><Coins size={14} /> Redeem Coins</label>
+                <small>
+                  {!phone
+                    ? 'Select customer to redeem'
+                    : hasGift
+                      ? 'Gift bill resets coins'
+                      : rewards
+                        ? `Available coins: ${availableCoins.toLocaleString('en-IN')}${activeRedeemCoins > 0 ? ` → Remaining: ${remainingCoinsPreview.toLocaleString('en-IN')}` : ''}`
+                        : rewardFailure === phone
+                          ? 'Coins unavailable'
+                          : 'Checking coins…'}
+                </small>
+              </div>
+              <input
+                id="billing-redeem-coins"
+                type="number"
+                min="0"
+                step="1"
+                className="vyapar-field redeem-coins-input"
+                disabled={!phone || !rewards || hasGift || availableCoins <= 0}
+                value={(!phone || hasGift) ? '0' : redeemCoinsInput}
+                onChange={e => setRedeemCoinsInput(e.target.value)}
+              />
+            </div>
+            {redeemError && <p className="credit-red" role="alert" style={{ margin: '2px 0', fontSize: 12 }}>{redeemError}</p>}
+            {activeRedeemCoins > 0 && (
+              <div className="vyapar-summary-line discount">
+                <span>Coins discount ({activeRedeemCoins} coins):</span>
+                <span>− ₹{coinDiscount.toFixed(2)}</span>
+              </div>
+            )}
             <div className="vyapar-summary-line total-highlight">
               <label htmlFor="billing-total">Total Amount ₹</label>
               <input id="billing-total" type="number" className="vyapar-field billing-total-input"
-                min="0" max={totals.totalGross} step="0.01" value={totals.totalAmount}
+                min="0" max={totals.totalGross} step="0.01" value={amountDue}
                 disabled={!totals.totalGross || role === 'cashier'}
                 onChange={event => {
                   const total = Number(event.target.value);
                   setRows(previous => {
-                    const lines = setBillTotal(previous.filter(row => row.productId), total);
+                    const lines = setBillTotal(previous.filter(row => row.productId), Math.max(0, total + coinDiscount));
                     const byId = new Map(lines.map(row => [row.id, row]));
                     return previous.map(row => byId.get(row.id) ?? row);
                   });
@@ -1442,7 +1511,7 @@ export function VyaparBilling({
             <button
               type="button"
               className="button secondary vyapar-btn-save-new"
-              disabled={amountDue <= 0}
+              disabled={Boolean(redeemError) || (amountDue <= 0 && activeRedeemCoins <= 0)}
               onClick={() => handleSubmit('new')}
               title="Save bill and immediately open a new invoice form"
             >
@@ -1452,7 +1521,7 @@ export function VyaparBilling({
             <button
               type="button"
               className="button primary vyapar-btn-save-share"
-              disabled={amountDue <= 0}
+              disabled={Boolean(redeemError) || (amountDue <= 0 && activeRedeemCoins <= 0)}
               onClick={() => handleSubmit('share')}
               title="Save bill and open WhatsApp / SMS / PDF receipt sharing"
             >

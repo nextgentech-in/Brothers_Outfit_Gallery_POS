@@ -2388,3 +2388,18 @@ html,body{overflow-x:clip}
 .billing-held-delete:hover{background:#fff0ed;border-color:#e8b4ab}
 [data-theme=dark] .billing-held-delete{color:#f0a196}
 [data-theme=dark] .billing-held-delete:hover{background:#3a2522}
+.redeem-coins-row{align-items:center;gap:12px;padding:6px 0}
+.redeem-coins-label{display:flex;flex-direction:column;gap:2px}
+.redeem-coins-label label{display:inline-flex;align-items:center;gap:5px;font-weight:600}
+.redeem-coins-label small{color:var(--muted);font-size:12px}
+.redeem-coins-input{max-width:120px;text-align:right;font-weight:700}
+.wish-all-header-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wish-all-confirm{padding:10px 12px;margin-bottom:10px;border:1px solid var(--line);border-radius:10px;background:var(--solid);display:flex;flex-direction:column;gap:8px;font-size:13px}
+.wish-all-confirm p{margin:0}
+.wish-all-confirm-actions{display:flex;gap:8px}
+.wish-all-progress{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:11px;font-weight:600}
+.wish-stat,.wish-item-pill{padding:2px 8px;border-radius:99px;background:rgba(100,116,139,0.12);color:var(--text)}
+.wish-stat.sent,.wish-item-pill.sent{background:rgba(22,163,74,0.15);color:#15803d}
+.wish-stat.queued,.wish-item-pill.queued,.wish-item-pill.processing{background:rgba(59,130,246,0.15);color:#2563eb}
+.wish-stat.failed,.wish-item-pill.failed,.wish-stat.unclear,.wish-item-pill.unclear{background:rgba(239,68,68,0.15);color:#dc2626}
+.wish-item-pill{margin-left:6px;text-transform:capitalize}

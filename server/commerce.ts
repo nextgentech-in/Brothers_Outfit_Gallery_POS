@@ -1,6 +1,6 @@
 import { priceBillLine, setBillTotal } from '../shared/billPricing.js';
 import { isHiddenWebsiteOrder } from '../shared/orderVisibility.js';
-import { earnedPoints } from '../shared/rewards.js';
+import { coinDiscountPaise, earnedPoints, redeemablePoints } from '../shared/rewards.js';
 import { configuredRewardRule, readRewardBalance, rewardAccount, rewardDefaults, rewardRule, writeRewardBalance } from './rewards.js';
 import { paymentBreakdown } from '../shared/payments.js';
 import { colorHex, colorName } from '../shared/colors.js';
@@ -58,7 +58,7 @@ const saleSchema = z.object({
   payments: z.array(z.object({ method: z.enum(['cash','upi','card','credit']), amount: money }).strict()).max(4).optional(),
   cashTendered: money.optional(),
   discount: money.default(0),
-  redeemPoints: z.number().int().min(1).max(10_000_000).optional(),
+  redeemPoints: z.number().int().min(0).max(10_000_000).optional(),
   tax: money.optional(),
   paymentMethod: z.enum(['cash', 'upi', 'card', 'credit', 'split']),
   whatsappOptIn: z.boolean().default(false)
@@ -787,7 +787,6 @@ commerceRouter.get('/pos/rewards', async (req, res) => {
 commerceRouter.post('/pos/sale', async (req, res) => {
   const parsed = saleSchema.safeParse(req.body);
   if (!parsed.success) { res.status(422).json({ error: parsed.error.issues.find(issue => issue.code === 'custom')?.message || 'Invalid sale.' }); return; }
-  if (parsed.data.redeemPoints) { res.status(422).json({ error: 'Coins accumulate for the customer and cannot be deducted from a bill. Remove coin redemption and review the full bill amount.' }); return; }
   try {
     const input = parsed.data, db = firebase().db;
     const result = await idempotent(db, 'pos_sale', input.requestId, input, async tx => {
@@ -888,20 +887,35 @@ commerceRouter.post('/pos/sale', async (req, res) => {
       });
       const overallDiscountPaise = rupees(input.discount || 0);
       const baseDiscount = Math.min(subtotalPaise, totalLineDiscountPaise || overallDiscountPaise);
-      const total = (subtotalPaise - baseDiscount) / 100;
+      const preRedeemTotalPaise = subtotalPaise - baseDiscount;
+      const preRedeemTotal = preRedeemTotalPaise / 100;
+      const previousCoins = Math.max(0, rewardsAccount.balance);
+      const requestedRedeem = input.redeemPoints || 0;
+      let coinDiscPaise = 0;
+      if (requestedRedeem > 0) {
+        if (!identity) throw Object.assign(new Error('Select a customer with a mobile number to redeem coins.'), { status: 422 });
+        if (giftOnBill) throw Object.assign(new Error('Cannot redeem extra coins on a gift bill.'), { status: 422 });
+        if (requestedRedeem > previousCoins) throw Object.assign(new Error(`Insufficient coin balance. Available: ${previousCoins} coins.`), { status: 422 });
+        const maxAllowed = redeemablePoints(previousCoins, preRedeemTotal, rule);
+        coinDiscPaise = coinDiscountPaise(requestedRedeem, rule);
+        if (requestedRedeem > maxAllowed || coinDiscPaise > preRedeemTotalPaise) {
+          throw Object.assign(new Error(`Redemption exceeds permitted bill limit (max ${maxAllowed} coins).`), { status: 422 });
+        }
+      }
+      const totalPaise = preRedeemTotalPaise - coinDiscPaise;
+      const total = totalPaise / 100;
       // A gift bill redeems every coin the customer has (balance becomes 0) and earns none.
       // Deleting the bill later returns the redeemed coins.
-      const previousCoins = Math.max(0, rewardsAccount.balance);
       const earned = giftOnBill ? 0 : earnedPoints(total, rule);
       const rewards = giftOnBill
         ? { earned: 0, redeemed: previousCoins, balance: writeRewardBalance(tx, rewardsAccount, -rewardsAccount.balance), rule, giftCoinsReset: true }
-        : { earned, redeemed: 0, balance: writeRewardBalance(tx, rewardsAccount, earned), rule };
-      const discountPaise = baseDiscount;
+        : { earned, redeemed: requestedRedeem, ...(coinDiscPaise > 0 ? { redeemedValue: coinDiscPaise / 100 } : {}), balance: writeRewardBalance(tx, rewardsAccount, earned - requestedRedeem), rule };
+      const discountPaise = baseDiscount + coinDiscPaise;
       const taxPaise = 0;
       const pricedLines = setBillTotal(lineSnapshots.map(line => ({
         ...priceBillLine(line.quantity, line.price, line.amount, 'amount'),
         snapshot: line
-      })), total).map(({ snapshot, amount, discount, discountPercent }) => ({
+      })), preRedeemTotal).map(({ snapshot, amount, discount, discountPercent }) => ({
         ...snapshot, amount, discount, discountPercent, netRevenue: amount
       }));
       if(input.expectedTotal !== undefined && Math.round(input.expectedTotal*100)!==Math.round(total*100)) throw Object.assign(new Error('Prices changed. Restore this bill for review before collecting payment.'),{status:409});
@@ -923,16 +937,40 @@ commerceRouter.post('/pos/sale', async (req, res) => {
           customerKey: identity, posCustomer: true, ...customerProfileFields(input),
           ...(creditState && input.creditWhatsAppOptIn !== undefined ? { creditWhatsAppOptIn: input.creditWhatsAppOptIn } : {}), updatedAt: FieldValue.serverTimestamp()
         }, { merge: true });
-        if (creditState) {
-          const summary = appendCreditEntry(db, tx, creditState, orderId, { kind: 'credit', creditDelta: settlement.creditAmount, loyaltyDelta: 0,
+        if (requestedRedeem > 0) {
+          tx.create(db.collection('erp_customerLedger').doc(`${orderId}_redeem`), {
+            customerKey: identity, orderId, invoiceId, channel: 'POS', kind: 'coin_redeem',
+            creditDelta: 0, loyaltyDelta: -requestedRedeem, rupeeValue: coinDiscPaise / 100,
+            note: `Redeemed ${requestedRedeem} coins on POS bill ${invoiceId}`,
+            createdAt: FieldValue.serverTimestamp()
+          });
+        }
+        if (creditState && settlement.creditAmount > 0) {
+          const billDue = settlement.creditAmount;
+          const billPaid = Math.max(0, Math.round((total - billDue) * 100) / 100);
+          const summary = appendCreditEntry(db, tx, creditState, orderId, { kind: 'credit', creditDelta: billDue, loyaltyDelta: 0,
             orderId, invoiceId, dueDate: input.creditDueDate!, note: `POS bill ${invoiceId}`, paymentMethod: 'credit' });
-          queueCustomerMessage(db, tx, `credit_${hash(input.requestId)}`, { customerKey: identity, name: input.customerName!, phone: mobileNumber(input.customerPhone!),
-            action: 'Credit sale recorded', amount: settlement.creditAmount, balance: summary.balance, dueDate: input.creditDueDate!,
-            consent: input.creditWhatsAppOptIn ?? profile.data()?.creditWhatsAppOptIn === true });
+          if (earned > 0) {
+            tx.create(db.collection('erp_customerLedger').doc(`${orderId}_earn`), {
+              customerKey: identity, orderId, invoiceId, channel: 'POS', kind: 'coin_earn',
+              creditDelta: 0, loyaltyDelta: earned, note: `Earned ${earned} coins on POS bill ${invoiceId}`,
+              createdAt: FieldValue.serverTimestamp()
+            });
+          }
+          const duePart = input.creditDueDate ? ` Due date: ${input.creditDueDate}.` : '';
+          const totalBalPart = summary.balance > billDue ? ` Total account udhar balance: ₹${summary.balance.toFixed(2)}.` : '';
+          const udharText = `Namaste ${input.customerName!}, Brothers Outfit Gallery ke bill ${invoiceId} ka total ₹${total.toFixed(2)} hai. Jama ₹${billPaid.toFixed(2)} aur is bill ka baki ₹${billDue.toFixed(2)} hai.${duePart}${totalBalPart} Dhanyavaad.`;
+          queueCustomerMessage(db, tx, `credit_${hash(input.requestId)}`, {
+            customerKey: identity, name: input.customerName!, phone: mobileNumber(input.customerPhone!),
+            action: 'Credit sale recorded', invoiceId, billTotal: total, paidAmount: billPaid,
+            amount: billDue, balance: summary.balance, dueDate: input.creditDueDate!,
+            message: udharText,
+            consent: input.creditWhatsAppOptIn ?? profile.data()?.creditWhatsAppOptIn === true
+          });
         } else tx.create(db.collection('erp_customerLedger').doc(orderId), {
           customerKey: identity, orderId, invoiceId, channel: 'POS',
-          creditDelta: input.paymentMethod === 'credit' ? total : 0,
-          loyaltyDelta: input.paymentMethod === 'credit' ? 0 : Math.floor(total / 100),
+          creditDelta: 0,
+          loyaltyDelta: earned,
           createdAt: FieldValue.serverTimestamp()
         });
       }
@@ -953,8 +991,10 @@ commerceRouter.post('/pos/sale', async (req, res) => {
       return { orderId, invoiceId, issuedAt: issuedDate.toISOString(), total, channel: 'POS', rewards, lines: pricedLines, ...settlement };
     });
     if (input.whatsappOptIn && input.customerPhone) await deliverInvoice(db, `invoice_${hash(input.requestId)}`).catch(() => {});
-    if (result.creditAmount > 0) await deliverCustomerMessage(db, `credit_${hash(input.requestId)}`).catch(() => {});
-    res.status(201).json({ ...result, billUrl: customerBillUrl(result.invoiceId) });
+    const creditMsg = result.creditAmount > 0
+      ? await deliverCustomerMessage(db, `credit_${hash(input.requestId)}`).catch(() => ({ status: 'failed' }))
+      : null;
+    res.status(201).json({ ...result, billUrl: customerBillUrl(result.invoiceId), ...(creditMsg ? { creditMessageStatus: creditMsg.status } : {}) });
   } catch (error) { fail(res, error); }
 });
 
@@ -1029,7 +1069,8 @@ commerceRouter.post('/orders/edit-bill', async (req, res) => {
       let rewards = originalRewards;
       // Gift bills already redeemed all coins and earn none, so editing them never changes coins.
       if (originalRewards && originalRewards.giftCoinsReset !== true) {
-        if (gross - net < Number(originalRewards.redeemed || 0) * 100) {
+        const redeemedRupees = Number(originalRewards.redeemedValue ?? originalRewards.redeemed ?? 0);
+        if (gross - net < Math.round(redeemedRupees * 100)) {
           throw Object.assign(new Error('Keep the redeemed rewards discount on this bill.'), { status: 422 });
         }
         if (amountChanged && invoice.customerKey) {

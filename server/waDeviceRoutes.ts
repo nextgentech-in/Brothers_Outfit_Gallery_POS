@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { firebase } from './firebase.js';
+import { dispatchNextBirthdayWish, getBirthdayWishStatus, planBirthdayWishAll, startBirthdayWishAll } from './birthdayWishes.js';
 
 export const deviceRouter = Router();
 deviceRouter.use('/whatsapp/device', (_req,res,next) => {
@@ -69,5 +70,37 @@ deviceRouter.post('/whatsapp/birthday-wish', async (req, res) => {
     const msg = error instanceof Error ? error.message : 'Could not send birthday wish.';
     const status = /Link shop|pairing|busy/i.test(msg) ? 409 : 503;
     res.status(status).json({ error: msg });
+  }
+});
+
+deviceRouter.get('/dashboard/birthdays/wish-all/status', async (_req, res) => {
+  try {
+    const db = firebase().db;
+    const [plan, status] = await Promise.all([planBirthdayWishAll(db), getBirthdayWishStatus(db)]);
+    res.json({ plan: { date: plan.date, total: plan.total, eligible: plan.eligible, skipped: plan.skipped, breakdown: plan.breakdown }, status });
+  } catch {
+    res.status(503).json({ error: 'Birthday wish status is unavailable.' });
+  }
+});
+
+deviceRouter.post('/dashboard/birthdays/wish-all/start', async (req, res) => {
+  if (res.locals.owner?.role === 'cashier') { res.status(403).json({ error: 'Manager or owner access required.' }); return; }
+  try {
+    const result = await startBirthdayWishAll(firebase().db);
+    res.json(result);
+  } catch {
+    res.status(503).json({ error: 'Could not start birthday wish queue.' });
+  }
+});
+
+deviceRouter.post('/dashboard/birthdays/wish-all/tick', async (req, res) => {
+  if (res.locals.owner?.role === 'cashier') { res.status(403).json({ error: 'Manager or owner access required.' }); return; }
+  try {
+    const db = firebase().db;
+    const dispatch = await dispatchNextBirthdayWish(db);
+    const status = await getBirthdayWishStatus(db);
+    res.json({ dispatch, status });
+  } catch {
+    res.status(503).json({ error: 'Could not process next birthday wish.' });
   }
 });

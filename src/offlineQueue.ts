@@ -28,6 +28,7 @@ export type QueuedSale = {
 export type BillingDraft = {
   rows: BillRow[];
   useRewards?: boolean;
+  redeemCoins?: number;
   customerName: string;
   customerPhone: string;
   customerDateOfBirth: string;

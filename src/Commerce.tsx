@@ -78,6 +78,7 @@ export function ReceiptDialog({ invoice, shop, preview = false, onClose }: { inv
   const subtotal = invoice.subtotal ?? invoice.lines.reduce((sum, line) => sum + Number(line.price || 0) * Number(line.quantity || 0), 0);
   const discount = invoice.discount ?? Math.max(0, subtotal - invoice.total);
   const redeemed = invoice.rewards?.redeemed ?? 0;
+  const coinDiscount = invoice.rewards?.redeemedValue ?? (invoice.rewards?.giftCoinsReset ? 0 : redeemed);
   const isCredit = invoice.paymentMethod === 'credit' || Number(invoice.creditAmount) > 0;
   const balance = Number(invoice.creditAmount) > 0 ? Number(invoice.creditAmount) : invoice.paymentMethod === 'credit' ? invoice.total : 0;
   const received = preview ? 0 : Math.max(0, invoice.total - balance);
@@ -151,8 +152,8 @@ export function ReceiptDialog({ invoice, shop, preview = false, onClose }: { inv
       </table>
       <div className="pb-totals">
         <div className="pb-line pb-ruled"><span>Sub Total ({units} item{units === 1 ? '' : 's'})</span><span>{money(subtotal)}</span></div>
-        {discount > redeemed && <div className="pb-line"><span>Discount</span><span>− {money(discount - redeemed)}</span></div>}
-        {redeemed > 0 && <div className="pb-line"><span>Coin discount</span><span>− {money(redeemed)}</span></div>}
+        {discount > coinDiscount && <div className="pb-line"><span>Discount</span><span>− {money(discount - coinDiscount)}</span></div>}
+        {coinDiscount > 0 && <div className="pb-line"><span>Coin discount</span><span>− {money(coinDiscount)}</span></div>}
         {Number(invoice.tax) > 0 && <div className="pb-line"><span>GST</span><span>{money(invoice.tax)}</span></div>}
         {Number(invoice.exchangeCreditUsed) > 0 && <div className="pb-line"><span>Exchange credit</span><span>− {money(invoice.exchangeCreditUsed)}</span></div>}
         <div className="pb-line pb-grand"><span>Total Amount</span><span>{money(invoice.total)}</span></div>
@@ -842,6 +843,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
             change: number;
             rewards?: BillRewards;
             lines?: Invoice['lines'];
+            creditMessageStatus?: string;
           };
           const result = await navigator.locks.request('brothers-pos-sale-sync', async () => {
             await queueSale(sale);
@@ -885,12 +887,22 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
             paymentMethod: sale.paymentMethod,
             kind: 'sales_receipt',
             subtotal: sale.lines.reduce((sum, l) => sum + (l.price || 0) * l.quantity, 0),
-            discount: sale.discount + (result?.rewards?.redeemed ?? 0),
+            discount: sale.discount + (result?.rewards?.redeemedValue ?? 0),
             tax: sale.tax,
             billUrl: result?.billUrl,
             issuedAt: { seconds: Math.floor(new Date(result?.issuedAt ?? sale.queuedAt).getTime() / 1000) },
             creditDueDate: sale.creditDueDate
           };
+
+          if (result?.creditMessageStatus) {
+            setNotice(result.creditMessageStatus === 'accepted'
+              ? 'Udhar WhatsApp notification sent to customer.'
+              : result.creditMessageStatus === 'consent_missing'
+                ? 'Bill saved. Udhar WhatsApp skipped (customer consent not enabled).'
+                : result.creditMessageStatus === 'pending'
+                  ? 'Bill saved. Udhar WhatsApp queued (link shop WhatsApp to send).'
+                  : `Bill saved. Udhar WhatsApp status: ${result.creditMessageStatus}.`);
+          }
 
           if (action === 'share' && (!sale.redeemPoints || result)) {
             setLastInvoice(inv);
