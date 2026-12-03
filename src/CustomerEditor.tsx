@@ -4,22 +4,13 @@ import { shopDate, type Customer } from '../shared/customers';
 import type { RewardRule } from '../shared/rewards';
 
 function ruleFrom(form: FormData): RewardRule {
-  const coinValue = Number(form.get('coinValue'));
-  const maxRedeemPercent = Number(form.get('maxRedeemPercent'));
-  return {
-    rate: Number(form.get('rewardRate')),
-    minimum: 0,
-    ...(Number.isFinite(coinValue) && coinValue > 0 ? { coinValue } : {}),
-    ...(Number.isFinite(maxRedeemPercent) && maxRedeemPercent >= 0 ? { maxRedeemPercent } : {})
-  };
+  return { rate: Number(form.get('rewardRate')), minimum: 0 };
 }
 
 function RewardRuleFields({ rule }: { rule?: RewardRule }) {
   return <>
     <label>Earn rate (%)<input name="rewardRate" type="number" min="0" max="100" step="0.01" defaultValue={rule?.rate ?? 0} required /></label>
-    <label>Coin value (₹ per coin)<input name="coinValue" type="number" min="0.01" max="10000" step="0.01" defaultValue={rule?.coinValue ?? 1} required /></label>
-    <label>Max redeemable bill (%)<input name="maxRedeemPercent" type="number" min="0" max="100" step="0.01" defaultValue={rule?.maxRedeemPercent ?? 100} required /></label>
-    <small>Coins accumulate at the earn percentage and can be redeemed during billing at the configured ₹ value per coin (up to the max redeemable bill %).</small>
+    <small>Coins accumulate at this percentage of every bill amount, including credit bills. Redeeming coins deducts them from the customer's Firebase coin balance without reducing the bill amount. Set 0% to pause earning.</small>
   </>;
 }
 

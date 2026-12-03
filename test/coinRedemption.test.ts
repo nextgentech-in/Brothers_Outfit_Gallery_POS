@@ -56,38 +56,37 @@ test('zero redemption, valid conversion-rate redemption, ledger separation, and 
   assert.equal(zeroRes.body.rewards.earned, 7); // 2% of 350 = 7
   assert.equal(records.get(`erp_loyaltyAccounts/${key}`)?.balance, 107);
 
-  // Reset balance to 100 for exact example: 20 coins * ₹0.50 = ₹10 off ₹350 => ₹340
+  // Reset balance to 100: redeem 20 coins => deducts 20 from Firebase, NO discount on ₹350 bill!
   records.set(`erp_loyaltyAccounts/${key}`, { balance: 100 });
   const redeemRes = await postSale({
     requestId: 'coin-redeem-0001',
     customerName: 'Riya', customerPhone: phone, paymentMethod: 'upi',
     lines: [{ productId: 'item-350', sku: 'POLO-M', quantity: 1 }],
-    redeemPoints: 20, expectedTotal: 340
+    redeemPoints: 20, expectedTotal: 350
   });
   assert.equal(redeemRes.status, 201, JSON.stringify(redeemRes.body));
-  assert.equal(redeemRes.body.total, 340);
+  assert.equal(redeemRes.body.total, 350);
   assert.equal(redeemRes.body.rewards.redeemed, 20);
-  assert.equal(redeemRes.body.rewards.redeemedValue, 10);
-  assert.equal(redeemRes.body.rewards.earned, 6); // floor(340 * 2%) = 6
-  assert.equal(redeemRes.body.rewards.balance, 86); // 100 - 20 + 6 = 86
+  assert.equal(redeemRes.body.rewards.earned, 7); // floor(350 * 2%) = 7
+  assert.equal(redeemRes.body.rewards.balance, 87); // 100 - 20 + 7 = 87
 
-  // Separate redemption (-20) and earn (+6) ledger entries
+  // Separate redemption (-20) and earn (+7) ledger entries
   const redeemEntry = records.get(`erp_customerLedger/${redeemRes.body.orderId}_redeem`);
   const earnEntry = records.get(`erp_customerLedger/${redeemRes.body.orderId}`);
   assert.equal(redeemEntry?.loyaltyDelta, -20);
   assert.equal(redeemEntry?.kind, 'coin_redeem');
-  assert.equal(earnEntry?.loyaltyDelta, 6);
+  assert.equal(earnEntry?.loyaltyDelta, 7);
 
-  // Invoice PDF prints exact coin discount and final ₹340.00 total
+  // Invoice PDF shows coins used and full ₹350.00 total with NO coin discount line
   const invoiceDoc = records.get(`erp_invoices/${redeemRes.body.invoiceId}`)!;
-  assert.equal(invoiceDoc.total, 340);
+  assert.equal(invoiceDoc.total, 350);
   const pdf = invoicePdf({ id: redeemRes.body.invoiceId, ...invoiceDoc }).toString();
-  assert.match(pdf, /Coin discount/);
-  assert.match(pdf, /10\.00/);
-  assert.match(pdf, /340\.00/);
+  assert.doesNotMatch(pdf, /Coin discount/);
+  assert.match(pdf, /20 used/);
+  assert.match(pdf, /350\.00/);
 });
 
-test('rejects invalid, insufficient, over-limit, walk-in, and duplicate coin redemptions', async () => {
+test('rejects invalid, insufficient, walk-in, and duplicate coin redemptions', async () => {
   const phone = '9811113333';
   const key = customerKey(phone, '');
   records.set(`erp_loyaltyAccounts/${key}`, { balance: 100 });
@@ -108,13 +107,6 @@ test('rejects invalid, insufficient, over-limit, walk-in, and duplicate coin red
     lines: [{ productId: 'item-350', sku: 'POLO-M', quantity: 1 }], redeemPoints: 101
   })).status, 422);
 
-  // Over maxRedeemPercent (50% of ₹350 = ₹175 => max 350 coins; test with balance 500 and redeem 400)
-  records.set(`erp_loyaltyAccounts/${key}`, { balance: 500 });
-  assert.equal((await postSale({
-    requestId: 'coin-over-limit-0001', customerName: 'Karan', customerPhone: phone, paymentMethod: 'cash',
-    lines: [{ productId: 'item-350', sku: 'POLO-M', quantity: 1 }], redeemPoints: 400
-  })).status, 422);
-
   // Walk-in customer (no phone) cannot redeem
   assert.equal((await postSale({
     requestId: 'coin-walkin-0001', paymentMethod: 'cash',
@@ -122,21 +114,21 @@ test('rejects invalid, insufficient, over-limit, walk-in, and duplicate coin red
   })).status, 422);
 
   // Balance unchanged after rejections
-  assert.equal(records.get(`erp_loyaltyAccounts/${key}`)?.balance, 500);
+  assert.equal(records.get(`erp_loyaltyAccounts/${key}`)?.balance, 100);
 
   // Duplicate retry with same requestId only deducts once; concurrent save cannot double-spend
   records.set(`erp_loyaltyAccounts/${key}`, { balance: 60 });
   const payload = {
     requestId: 'coin-idem-0001', customerName: 'Karan', customerPhone: phone, paymentMethod: 'cash',
-    lines: [{ productId: 'item-350', sku: 'POLO-M', quantity: 1 }], redeemPoints: 60, expectedTotal: 320
+    lines: [{ productId: 'item-350', sku: 'POLO-M', quantity: 1 }], redeemPoints: 60, expectedTotal: 350
   };
   const first = await postSale(payload);
   const retry = await postSale(payload);
   assert.equal(first.status, 201);
   assert.equal(retry.status, 201);
   assert.equal(first.body.invoiceId, retry.body.invoiceId);
-  // Balance should be 0 + earned(6) = 6, NOT -54!
-  assert.equal(records.get(`erp_loyaltyAccounts/${key}`)?.balance, 6);
+  // Balance should be 0 + earned(7) = 7, NOT -53!
+  assert.equal(records.get(`erp_loyaltyAccounts/${key}`)?.balance, 7);
 
   // Second counter trying to spend 60 again is rejected
   const secondCounter = await postSale({ ...payload, requestId: 'coin-second-counter-0001' });

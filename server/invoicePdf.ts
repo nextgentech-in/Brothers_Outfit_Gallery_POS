@@ -115,10 +115,10 @@ export function invoicePdf(invoice: Invoice): Buffer {
   }
 
   const redeemed = invoice.rewards?.redeemed ?? 0;
-  const coinValue = invoice.rewards?.redeemedValue ?? (invoice.rewards?.giftCoinsReset ? 0 : redeemed);
+  const coinValue = invoice.rewards?.redeemedValue ?? 0;
   const details = [
     ...(invoice.rewards && (invoice.rewards.earned || redeemed || invoice.rewards.balance)
-      ? [`Coins: ${invoice.rewards.earned} earned, ${redeemed} used${coinValue > 0 ? ` (-${money(coinValue)})` : ''}, ${invoice.rewards.balance} available`] : []),
+      ? [`Coins: ${invoice.rewards.earned} earned, ${redeemed} used, ${invoice.rewards.balance} available`] : []),
     ...(Number(invoice.exchangeCreditUsed) > 0 ? [`Exchange credit applied: ${money(invoice.exchangeCreditUsed)}`] : []),
     ...(invoice.payments || []).map(payment => `${payment.method.toUpperCase()}: ${money(payment.amount)}`),
     ...(Number(invoice.change) > 0 ? [`Change: ${money(invoice.change)}`] : []),

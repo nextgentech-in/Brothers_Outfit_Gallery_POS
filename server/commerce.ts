@@ -1,6 +1,6 @@
 import { priceBillLine, setBillTotal } from '../shared/billPricing.js';
 import { isHiddenWebsiteOrder } from '../shared/orderVisibility.js';
-import { coinDiscountPaise, earnedPoints, redeemablePoints } from '../shared/rewards.js';
+import { earnedPoints } from '../shared/rewards.js';
 import { configuredRewardRule, readRewardBalance, rewardAccount, rewardDefaults, rewardRule, writeRewardBalance } from './rewards.js';
 import { paymentBreakdown } from '../shared/payments.js';
 import { colorHex, colorName } from '../shared/colors.js';
@@ -887,35 +887,26 @@ commerceRouter.post('/pos/sale', async (req, res) => {
       });
       const overallDiscountPaise = rupees(input.discount || 0);
       const baseDiscount = Math.min(subtotalPaise, totalLineDiscountPaise || overallDiscountPaise);
-      const preRedeemTotalPaise = subtotalPaise - baseDiscount;
-      const preRedeemTotal = preRedeemTotalPaise / 100;
+      const total = (subtotalPaise - baseDiscount) / 100;
       const previousCoins = Math.max(0, rewardsAccount.balance);
       const requestedRedeem = input.redeemPoints || 0;
-      let coinDiscPaise = 0;
       if (requestedRedeem > 0) {
         if (!identity) throw Object.assign(new Error('Select a customer with a mobile number to redeem coins.'), { status: 422 });
         if (giftOnBill) throw Object.assign(new Error('Cannot redeem extra coins on a gift bill.'), { status: 422 });
         if (requestedRedeem > previousCoins) throw Object.assign(new Error(`Insufficient coin balance. Available: ${previousCoins} coins.`), { status: 422 });
-        const maxAllowed = redeemablePoints(previousCoins, preRedeemTotal, rule);
-        coinDiscPaise = coinDiscountPaise(requestedRedeem, rule);
-        if (requestedRedeem > maxAllowed || coinDiscPaise > preRedeemTotalPaise) {
-          throw Object.assign(new Error(`Redemption exceeds permitted bill limit (max ${maxAllowed} coins).`), { status: 422 });
-        }
       }
-      const totalPaise = preRedeemTotalPaise - coinDiscPaise;
-      const total = totalPaise / 100;
       // A gift bill redeems every coin the customer has (balance becomes 0) and earns none.
       // Deleting the bill later returns the redeemed coins.
       const earned = giftOnBill ? 0 : earnedPoints(total, rule);
       const rewards = giftOnBill
         ? { earned: 0, redeemed: previousCoins, balance: writeRewardBalance(tx, rewardsAccount, -rewardsAccount.balance), rule, giftCoinsReset: true }
-        : { earned, redeemed: requestedRedeem, ...(coinDiscPaise > 0 ? { redeemedValue: coinDiscPaise / 100 } : {}), balance: writeRewardBalance(tx, rewardsAccount, earned - requestedRedeem), rule };
-      const discountPaise = baseDiscount + coinDiscPaise;
+        : { earned, redeemed: requestedRedeem, balance: writeRewardBalance(tx, rewardsAccount, earned - requestedRedeem), rule };
+      const discountPaise = baseDiscount;
       const taxPaise = 0;
       const pricedLines = setBillTotal(lineSnapshots.map(line => ({
         ...priceBillLine(line.quantity, line.price, line.amount, 'amount'),
         snapshot: line
-      })), preRedeemTotal).map(({ snapshot, amount, discount, discountPercent }) => ({
+      })), total).map(({ snapshot, amount, discount, discountPercent }) => ({
         ...snapshot, amount, discount, discountPercent, netRevenue: amount
       }));
       if(input.expectedTotal !== undefined && Math.round(input.expectedTotal*100)!==Math.round(total*100)) throw Object.assign(new Error('Prices changed. Restore this bill for review before collecting payment.'),{status:409});
@@ -940,7 +931,7 @@ commerceRouter.post('/pos/sale', async (req, res) => {
         if (requestedRedeem > 0) {
           tx.create(db.collection('erp_customerLedger').doc(`${orderId}_redeem`), {
             customerKey: identity, orderId, invoiceId, channel: 'POS', kind: 'coin_redeem',
-            creditDelta: 0, loyaltyDelta: -requestedRedeem, rupeeValue: coinDiscPaise / 100,
+            creditDelta: 0, loyaltyDelta: -requestedRedeem,
             note: `Redeemed ${requestedRedeem} coins on POS bill ${invoiceId}`,
             createdAt: FieldValue.serverTimestamp()
           });
@@ -1069,8 +1060,8 @@ commerceRouter.post('/orders/edit-bill', async (req, res) => {
       let rewards = originalRewards;
       // Gift bills already redeemed all coins and earn none, so editing them never changes coins.
       if (originalRewards && originalRewards.giftCoinsReset !== true) {
-        const redeemedRupees = Number(originalRewards.redeemedValue ?? originalRewards.redeemed ?? 0);
-        if (gross - net < Math.round(redeemedRupees * 100)) {
+        const redeemedRupees = Number(originalRewards.redeemedValue ?? 0);
+        if (redeemedRupees > 0 && gross - net < Math.round(redeemedRupees * 100)) {
           throw Object.assign(new Error('Keep the redeemed rewards discount on this bill.'), { status: 422 });
         }
         if (amountChanged && invoice.customerKey) {

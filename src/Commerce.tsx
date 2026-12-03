@@ -78,7 +78,7 @@ export function ReceiptDialog({ invoice, shop, preview = false, onClose }: { inv
   const subtotal = invoice.subtotal ?? invoice.lines.reduce((sum, line) => sum + Number(line.price || 0) * Number(line.quantity || 0), 0);
   const discount = invoice.discount ?? Math.max(0, subtotal - invoice.total);
   const redeemed = invoice.rewards?.redeemed ?? 0;
-  const coinDiscount = invoice.rewards?.redeemedValue ?? (invoice.rewards?.giftCoinsReset ? 0 : redeemed);
+  const coinDiscount = invoice.rewards?.redeemedValue ?? 0;
   const isCredit = invoice.paymentMethod === 'credit' || Number(invoice.creditAmount) > 0;
   const balance = Number(invoice.creditAmount) > 0 ? Number(invoice.creditAmount) : invoice.paymentMethod === 'credit' ? invoice.total : 0;
   const received = preview ? 0 : Math.max(0, invoice.total - balance);

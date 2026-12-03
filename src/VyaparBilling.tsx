@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { readAdmin } from './adminApi';
-import { coinDiscountPaise, earnedPoints, redeemablePoints, type RewardRule } from '../shared/rewards';
+import { earnedPoints, type RewardRule } from '../shared/rewards';
 import { priceBillLine, setBillTotal } from '../shared/billPricing';
 import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { Plus, Trash2, Search, Share2, Check, Calendar, Clock, Coins, Gift, Phone, User, Banknote, QrCode, CreditCard, Pause } from 'lucide-react';
@@ -496,8 +496,6 @@ export function VyaparBilling({
   const splitAllocated = Math.round(Object.values(splitAmounts).reduce((sum, amount) => sum + amount, 0) * 100) / 100;
   const hasCreditPayment = paymentMethod === 'credit' || (paymentMethod === 'split' && splitAmounts.credit > 0);
   const availableCoins = phone && rewards ? Math.max(0, rewards.balance) : 0;
-  const preRedeemTotal = totals.totalAmount;
-  const maxRedeemCoins = phone && rewards && !hasGift ? redeemablePoints(availableCoins, preRedeemTotal, rewards.rule) : 0;
   const rawRedeem = redeemCoinsInput.trim() === '' ? 0 : Number(redeemCoinsInput);
   const redeemError = !phone || hasGift || rawRedeem === 0
     ? ''
@@ -507,12 +505,9 @@ export function VyaparBilling({
         ? 'Checking customer coin balance…'
         : rawRedeem > availableCoins
           ? `Only ${availableCoins} coins available.`
-          : rawRedeem > maxRedeemCoins
-            ? `Maximum ${maxRedeemCoins} coins allowed for this bill.`
-            : '';
+          : '';
   const activeRedeemCoins = !phone || !rewards || hasGift || redeemError ? 0 : rawRedeem;
-  const coinDiscount = activeRedeemCoins > 0 ? coinDiscountPaise(activeRedeemCoins, rewards?.rule) / 100 : 0;
-  const amountDue = Math.max(0, Math.round((preRedeemTotal * 100 - coinDiscount * 100)) / 100);
+  const amountDue = totals.totalAmount;
   const remainingCoinsPreview = Math.max(0, availableCoins - activeRedeemCoins);
   const pointsToEarn = rewards && !hasGift ? earnedPoints(amountDue, rewards.rule) : 0;
   const splitRemaining = Math.round((amountDue - splitAllocated) * 100) / 100;
@@ -1483,12 +1478,6 @@ export function VyaparBilling({
               />
             </div>
             {redeemError && <p className="credit-red" role="alert" style={{ margin: '2px 0', fontSize: 12 }}>{redeemError}</p>}
-            {activeRedeemCoins > 0 && (
-              <div className="vyapar-summary-line discount">
-                <span>Coins discount ({activeRedeemCoins} coins):</span>
-                <span>− ₹{coinDiscount.toFixed(2)}</span>
-              </div>
-            )}
             <div className="vyapar-summary-line total-highlight">
               <label htmlFor="billing-total">Total Amount ₹</label>
               <input id="billing-total" type="number" className="vyapar-field billing-total-input"
@@ -1497,7 +1486,7 @@ export function VyaparBilling({
                 onChange={event => {
                   const total = Number(event.target.value);
                   setRows(previous => {
-                    const lines = setBillTotal(previous.filter(row => row.productId), Math.max(0, total + coinDiscount));
+                    const lines = setBillTotal(previous.filter(row => row.productId), total);
                     const byId = new Map(lines.map(row => [row.id, row]));
                     return previous.map(row => byId.get(row.id) ?? row);
                   });
@@ -1511,7 +1500,7 @@ export function VyaparBilling({
             <button
               type="button"
               className="button secondary vyapar-btn-save-new"
-              disabled={Boolean(redeemError) || (amountDue <= 0 && activeRedeemCoins <= 0)}
+              disabled={Boolean(redeemError) || amountDue <= 0}
               onClick={() => handleSubmit('new')}
               title="Save bill and immediately open a new invoice form"
             >
@@ -1521,7 +1510,7 @@ export function VyaparBilling({
             <button
               type="button"
               className="button primary vyapar-btn-save-share"
-              disabled={Boolean(redeemError) || (amountDue <= 0 && activeRedeemCoins <= 0)}
+              disabled={Boolean(redeemError) || amountDue <= 0}
               onClick={() => handleSubmit('share')}
               title="Save bill and open WhatsApp / SMS / PDF receipt sharing"
             >
