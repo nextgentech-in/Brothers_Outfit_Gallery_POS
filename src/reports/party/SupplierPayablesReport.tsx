@@ -122,7 +122,7 @@ export function SupplierPayablesReport() {
       align: 'right',
       sortable: true,
       render: r => r.availableCredit > 0 ? (
-        <span style={{ color: '#2563EB', fontWeight: 600 }}>{formatINR(r.availableCredit)}</span>
+        <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{formatINR(r.availableCredit)}</span>
       ) : '—'
     }
   ], []);

@@ -216,7 +216,7 @@ export function ProfitLossReport() {
             </tr>
             <tr style={{ background: '#F1F5F9', borderBottom: '2px solid #CBD5E1', fontWeight: 700 }}>
               <td style={{ padding: '12px 20px 12px 40px', color: '#151526' }}>Net Revenue</td>
-              <td style={{ padding: '12px 20px', textAlign: 'right', fontSize: 15, color: '#1E40AF' }}>{formatINR(f.netRevenue)}</td>
+              <td style={{ padding: '12px 20px', textAlign: 'right', fontSize: 15, color: 'var(--accent)' }}>{formatINR(f.netRevenue)}</td>
             </tr>
 
             {/* COGS SECTION */}

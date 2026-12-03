@@ -5,6 +5,7 @@ import { staffRouter } from './staff.js';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import helmet from 'helmet';
+import compression from 'compression';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { authService, type AuthService } from './auth.js';
@@ -42,6 +43,10 @@ export function createApp(options: AppOptions = {}) {
     connectSrc: ["'self'"], objectSrc: ["'none'"], frameAncestors: ["'none'"]
   }} : false, strictTransportSecurity: config.production ? { maxAge: 31536000 } : false }));
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  // Gzip responses (customer and product lists shrink about 8x). Live order
+  // streams are left uncompressed so each event reaches the browser at once.
+  app.use(compression({ threshold: 1024, filter: (req, res) =>
+    !String(res.getHeader('Content-Type') || '').includes('text/event-stream') && compression.filter(req, res) }));
   app.use(whatsappWebhook);
   app.all('/api/cron/birthday-wishes', async (req, res) => {
     const secret = process.env.CRON_SECRET || '';

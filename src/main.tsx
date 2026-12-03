@@ -1,7 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import '@fontsource-variable/inter';
 import './styles.css';
+import './refresh.css';
 import './receiptPrint.css';
 import './printerProfiles.css';
 import './thermalReceipt.css';

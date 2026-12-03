@@ -183,7 +183,7 @@ export function SupplierReturnsReport() {
       key: 'excessCredit',
       header: 'Credit Created (₹)',
       align: 'right',
-      render: r => r.excessCredit > 0 ? <span style={{ color: '#2563EB', fontWeight: 600 }}>{formatINR(r.excessCredit)}</span> : '—'
+      render: r => r.excessCredit > 0 ? <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{formatINR(r.excessCredit)}</span> : '—'
     },
     {
       key: 'staff',
@@ -210,7 +210,7 @@ export function SupplierReturnsReport() {
               <button
                 type="button"
                 className="report-btn secondary"
-                style={{ padding: '4px 8px', fontSize: 12, color: '#2563EB' }}
+                style={{ padding: '4px 8px', fontSize: 12, color: 'var(--accent)' }}
                 onClick={() => setApplyCreditModal({ supplierId: r.supplierId, supplierName: r.supplierName })}
                 title="Apply available credit to another unpaid purchase"
               >
@@ -681,7 +681,7 @@ export function CreatePurchaseReturnModal({
                   </div>
                   <div>
                     <span style={{ color: '#788398' }}>Excess Supplier Credit:</span>
-                    <strong style={{ display: 'block', fontSize: 16, color: '#2563EB' }}>{formatINR(preview.excessCredit)}</strong>
+                    <strong style={{ display: 'block', fontSize: 16, color: 'var(--accent)' }}>{formatINR(preview.excessCredit)}</strong>
                   </div>
                 </div>
               </div>

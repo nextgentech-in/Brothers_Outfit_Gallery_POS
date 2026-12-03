@@ -9,7 +9,7 @@ import { SupplierPayments } from './DailyOperations';
 import { paymentBreakdown, type PaymentPart } from '../shared/payments';
 import { stockValueRows } from '../shared/stockGst';
 import { askCoinReset } from './coinReset';
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, startTransition, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, Check, Eye, FileDown, Gift, IndianRupee, LayoutGrid, List, MessageCircle, PackagePlus, Plus, Printer, RefreshCw, Search, ShoppingBag, Volume2 } from 'lucide-react';
 import { BarcodeBatch } from './BarcodeBatch';
 import { BarcodeLabel, type LabelProduct } from './BarcodeLabel';
@@ -180,6 +180,9 @@ export function ReceiptDialog({ invoice, shop, preview = false, onClose }: { inv
     </div></div>
   </div></div>,document.body);
 }
+// Last data loaded in this browser tab, so switching screens shows it instantly
+// while a fresh copy loads. Kept in memory only; a page reload starts clean.
+const sessionData = new Map<string, { items?: unknown[] } & Shop>();
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(`/api/${path}`, { credentials: 'same-origin' });
   if (!(res.headers.get('content-type') || '').includes('application/json')) throw new Error('The admin API is unavailable on this deployment. Check the Vercel function and environment settings.');
@@ -379,6 +382,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customerRowLimit, setCustomerRowLimit] = useState(150);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
@@ -539,6 +543,25 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     return () => { window.removeEventListener('online', reconnect); window.clearInterval(timer); };
   }, [tab]);
 
+  function apply(path: string, value: { items?: unknown[] } & Shop, fresh: boolean) {
+    switch (path) {
+      case 'products': {
+        const clean = ((value.items || []) as Product[]).filter(p => !isPreviewProduct(p));
+        setProducts(clean);
+        if (fresh) void cacheCatalog(clean).catch(() => {});
+        break;
+      }
+      case 'orders': setOrders((value.items || []) as Order[]); break;
+      case 'customers': setCustomers((value.items || []) as Customer[]); break;
+      case 'suppliers': setSuppliers((value.items || []) as Supplier[]); break;
+      case 'purchases': setPurchases((value.items || []) as Purchase[]); break;
+      case 'purchase-orders': setPurchaseOrders((value.items || []) as PurchaseOrder[]); break;
+      case 'movements': setMovements((value.items || []) as Movement[]); break;
+      case 'invoices': setInvoices((value.items || []) as Invoice[]); break;
+      case 'sync-health': setSync((value.items || []) as SyncRecord[]); break;
+      case 'shop-details': setShop(value); break;
+    }
+  }
   async function load(background = false) {
     if (!background) {
       setLoading(true);
@@ -550,25 +573,11 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       'purchase-orders': ['suppliers', 'products', 'purchase-orders', 'purchases'],
       reports: ['orders', 'invoices'], sync: ['sync-health'] };
     const wanted = background ? ['products', 'customers'] : paths[tab] || [];
+    // Show what this session already loaded straight away; fresh data replaces it below.
+    if (!background) wanted.forEach(path => { const cached = sessionData.get(path); if (cached) apply(path, cached, false); });
     try {
       const values = await Promise.all(wanted.map(path => get<{ items?: unknown[] } & Shop>(path)));
-      values.forEach((value, i) => { switch (wanted[i]) {
-        case 'products': {
-          const clean = ((value.items || []) as Product[]).filter(p => !isPreviewProduct(p));
-          setProducts(clean);
-          void cacheCatalog(clean).catch(() => {});
-          break;
-        }
-        case 'orders': setOrders((value.items || []) as Order[]); break;
-        case 'customers': setCustomers((value.items || []) as Customer[]); break;
-        case 'suppliers': setSuppliers((value.items || []) as Supplier[]); break;
-        case 'purchases': setPurchases((value.items || []) as Purchase[]); break;
-        case 'purchase-orders': setPurchaseOrders((value.items || []) as PurchaseOrder[]); break;
-        case 'movements': setMovements((value.items || []) as Movement[]); break;
-        case 'invoices': setInvoices((value.items || []) as Invoice[]); break;
-        case 'sync-health': setSync((value.items || []) as SyncRecord[]); break;
-        case 'shop-details': setShop(value); break;
-      }});
+      values.forEach((value, i) => { sessionData.set(wanted[i], value); apply(wanted[i], value, true); });
       if (tab === 'suppliers') {
         try {
           const balData = await get<{ items: { id: string; name: string; balance: number }[] }>('suppliers/balances');
@@ -663,6 +672,13 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     (birthdayFilter === 'all' || (birthdayFilter === 'today'
       ? customer.dateOfBirth.slice(5) === today.slice(5)
       : customer.dateOfBirth.slice(5, 7) === today.slice(5, 7))));
+  // Paint the first rows at once, then the full list in the background so the screen opens fast.
+  useEffect(() => {
+    if (tab !== 'customers') return;
+    setCustomerRowLimit(150);
+    const timer = window.setTimeout(() => startTransition(() => setCustomerRowLimit(Number.MAX_SAFE_INTEGER)), 60);
+    return () => window.clearTimeout(timer);
+  }, [tab, query, customerSource, birthdayFilter]);
   function clearCustomer() {
     setCustomerName(''); setCustomerPhone(''); setCustomerEmail(''); setCustomerDateOfBirth('');
     setBirthdayOffersOptIn(false); setWhatsAppOptIn(false); setCustomerDetailsOpen(false);
@@ -930,7 +946,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       <label className="birthday-filter">Birthdays<select aria-label="Birthday filter" value={birthdayFilter} onChange={event => setBirthdayFilter(event.target.value)}><option value="all">All customers</option><option value="today">Today</option><option value="month">This month</option></select></label>
       <span>{shownCustomers.length} of {customers.length} profiles</span></div>
       <p className="microcopy">Choose WhatsApp in the Action column to prepare a message. You review the draft and send it from your own WhatsApp account.</p>
-      <div className="table-wrap"><table><thead><tr><th>Name</th><th>Mobile number</th><th>Email</th><th>Date of birth</th><th>Birthday offers</th><th>Coins</th><th>Action</th></tr></thead><tbody>{shownCustomers.map(customer => <tr key={customer.id}>
+      <div className="table-wrap"><table><thead><tr><th>Name</th><th>Mobile number</th><th>Email</th><th>Date of birth</th><th>Birthday offers</th><th>Coins</th><th>Action</th></tr></thead><tbody>{shownCustomers.slice(0, customerRowLimit).map(customer => <tr key={customer.id}>
         <td>{customer.fullName || '—'}</td><td>{customer.phone || '—'}</td><td>{customer.email || '—'}</td>
         <td>{displayBirthDate(customer.dateOfBirth)}{customer.dateOfBirth && customer.dateOfBirth.slice(5) === today.slice(5) && <small className="birthday-today">Birthday today</small>}</td>
         <td><span className={customer.birthdayOffersOptIn ? 'credit-green' : 'muted'}>{customer.birthdayOffersOptIn ? 'Opted in' : 'Not opted in'}</span></td>

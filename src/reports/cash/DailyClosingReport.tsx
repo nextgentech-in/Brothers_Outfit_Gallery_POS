@@ -158,7 +158,7 @@ export function DailyClosingReport() {
 
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 0', borderTop: '2px solid #CBD5E1', fontSize: 15, fontWeight: 700 }}>
               <span>Expected Cash in Till:</span>
-              <span style={{ color: '#1E40AF' }}>{formatINR(expectedCash)}</span>
+              <span style={{ color: 'var(--accent)' }}>{formatINR(expectedCash)}</span>
             </div>
           </div>
         </div>
@@ -224,7 +224,7 @@ export function DailyClosingReport() {
                 <span style={{ fontSize: 12, fontWeight: 600, color: '#788398', textTransform: 'uppercase' }}>
                   Cash Variance:
                 </span>
-                <div style={{ fontSize: 18, fontWeight: 700, color: variance === 0 ? '#16A34A' : variance < 0 ? '#DC2626' : '#2563EB' }}>
+                <div style={{ fontSize: 18, fontWeight: 700, color: variance === 0 ? '#16A34A' : variance < 0 ? '#DC2626' : 'var(--accent)' }}>
                   {formatINR(variance)}
                 </div>
               </div>

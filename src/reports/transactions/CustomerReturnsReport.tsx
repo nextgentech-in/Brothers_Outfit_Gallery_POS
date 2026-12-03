@@ -152,7 +152,7 @@ export function CustomerReturnsReport() {
       key: 'refundedAmount',
       header: 'Refund Paid (₹)',
       align: 'right',
-      render: r => r.refundedAmount > 0 ? <span style={{ color: '#2563EB' }}>{formatINR(r.refundedAmount)}</span> : '—'
+      render: r => r.refundedAmount > 0 ? <span style={{ color: 'var(--accent)' }}>{formatINR(r.refundedAmount)}</span> : '—'
     },
     {
       key: 'pendingRefund',
