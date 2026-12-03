@@ -347,7 +347,18 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
   const handleWhatsAppBirthday = (task: { phone: string; name: string }) => {
     const raw = (task.phone || '').replace(/[^0-9]/g, '');
     const phone = raw.length === 10 ? `91${raw}` : raw;
-    const msg = `Happy Birthday ${task.name}! 🎉🎂\n\nWishing you a wonderful day and a blessed year ahead from the entire team at Brothers Outfit Gallery! Visit our store today for a special birthday discount.`;
+    const msg = [
+      `Many many happy returns of the day, ${task.name || 'Valued Customer'}`,
+      'Wish you Happy Birthday. 🎂',
+      '',
+      'On your Birthday we have Come up with a Special offers for you',
+      'If you make a purchase 🛍️ Of 4500/- in the week of Your birthday 🎂',
+      'You will get five surprise Gifts 🎁🎁 From us and A discount on your Purchase.',
+      '',
+      'From-',
+      'BROTHERS OUTFIT GALLARY',
+      'HIMMATNAGAR.'
+    ].join('\n');
     setWhatsappDraft({name:task.name,phone,message:msg});
   };
 

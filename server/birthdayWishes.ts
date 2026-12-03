@@ -33,8 +33,19 @@ const firstNameOf = (name: string) => {
 };
 
 export function formatBirthdayWish(name: string) {
-  const firstName = firstNameOf(name);
-  return `Happy Birthday, ${firstName}! 🎂 Brothers Outfit Gallery ki taraf se aapko janmadin ki bahut shubhkamnayein!`;
+  const cleanName = name.trim() || 'Valued Customer';
+  return [
+    `Many many happy returns of the day, ${cleanName}`,
+    'Wish you Happy Birthday. 🎂',
+    '',
+    'On your Birthday we have Come up with a Special offers for you',
+    'If you make a purchase 🛍️ Of 4500/- in the week of Your birthday 🎂',
+    'You will get five surprise Gifts 🎁🎁 From us and A discount on your Purchase.',
+    '',
+    'From-',
+    'BROTHERS OUTFIT GALLARY',
+    'HIMMATNAGAR.'
+  ].join('\n');
 }
 
 async function defaultSender(db: Firestore, input: { phone: string; text: string }) {

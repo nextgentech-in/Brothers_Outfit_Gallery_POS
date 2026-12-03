@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { firebase } from './firebase.js';
-import { dispatchNextBirthdayWish, getBirthdayWishStatus, planBirthdayWishAll, startBirthdayWishAll } from './birthdayWishes.js';
+import { dispatchNextBirthdayWish, formatBirthdayWish, getBirthdayWishStatus, planBirthdayWishAll, startBirthdayWishAll } from './birthdayWishes.js';
 
 export const deviceRouter = Router();
 deviceRouter.use('/whatsapp/device', (_req,res,next) => {
@@ -58,10 +58,7 @@ deviceRouter.post('/whatsapp/birthday-wish', async (req, res) => {
     return;
   }
   const customerName = parsed.data.name || 'Valued Customer';
-  const text = parsed.data.message || [
-    `*Happy Birthday, ${customerName}!* 🎉`,
-    'Wishing you a wonderful day and a stylish year ahead from all of us at *Brothers Outfit Gallery*. 🎁✨'
-  ].join('\n\n');
+  const text = parsed.data.message || formatBirthdayWish(customerName);
   try {
     const { runDevice } = await import('./waDevice.js');
     const messageId = await runDevice(firebase().db, { text: { phone: recipient, text } });

@@ -26,8 +26,18 @@ export function CustomerWhatsAppDialog({ customer, shopName, onClose, initialCre
     `Hello ${name},`, `A special offer from ${shop}:`, details.trim(),
     date ? `Offer valid until ${displayDueDate(date)}.` : '', 'Visit us or reply to know more.'
   ].filter(Boolean).join('\n\n') : kind === 'birthday' ? [
-    `Happy birthday, ${name}! 🎉`, `Wishing you a wonderful day from all of us at ${shop}.`, details.trim()
-  ].filter(Boolean).join('\n\n') : kind === 'payment' ? [
+    `Many many happy returns of the day, ${name}`,
+    'Wish you Happy Birthday. 🎂',
+    '',
+    'On your Birthday we have Come up with a Special offers for you',
+    'If you make a purchase 🛍️ Of 4500/- in the week of Your birthday 🎂',
+    'You will get five surprise Gifts 🎁🎁 From us and A discount on your Purchase.',
+    '',
+    'From-',
+    'BROTHERS OUTFIT GALLARY',
+    'HIMMATNAGAR.',
+    details.trim() ? `\n${details.trim()}` : ''
+  ].filter(v => v !== undefined).join('\n').trim() : kind === 'payment' ? [
     `Hello ${name},`, `A payment reminder from ${shop}.`,
     amount ? `Amount due: ₹${amountText}` : '', date ? `Repayment due: ${displayDueDate(date)}` : '',
     details.trim(), 'If you have already paid, please let us know. Thank you.'

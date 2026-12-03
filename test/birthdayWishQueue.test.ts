@@ -59,7 +59,9 @@ test('birthday Wish All filters opt-in/valid/unique, enforces >=20s test-clock d
   const started = await startBirthdayWishAll(db, { now: () => nowMs, send: fakeSend });
   assert.equal(started.dispatch.state, 'sent');
   assert.equal(sentCalls.length, 1);
-  assert.match(sentCalls[0].text, /Happy Birthday, Aarav! 🎂 Brothers Outfit Gallery ki taraf se aapko janmadin ki bahut shubhkamnayein!/);
+  assert.match(sentCalls[0].text, /Many many happy returns of the day, Aarav Patel/);
+  assert.match(sentCalls[0].text, /BROTHERS OUTFIT GALLARY/);
+  assert.match(sentCalls[0].text, /HIMMATNAGAR\./);
   assert.equal(started.status.counts.sent, 1);
   assert.equal(started.status.counts.queued, 1);
   assert.equal(started.status.counts.skipped, 2); // opt_out + invalid_phone stored as skipped; duplicate collapsed
@@ -81,7 +83,7 @@ test('birthday Wish All filters opt-in/valid/unique, enforces >=20s test-clock d
   const second = await dispatchNextBirthdayWish(db, { now: () => nowMs, send: fakeSend });
   assert.equal(second.state, 'sent');
   assert.equal(sentCalls.length, 2);
-  assert.match(sentCalls[1].text, /Happy Birthday, Priya!/);
+  assert.match(sentCalls[1].text, /Many many happy returns of the day, Priya Shah/);
 
   const finalStatus = await getBirthdayWishStatus(db, nowMs);
   assert.equal(finalStatus.counts.sent, 2);
