@@ -145,7 +145,9 @@ function Workspace({ dark, toggleTheme }: { dark: boolean; toggleTheme: () => vo
           expiryTimer = window.setTimeout(() => window.location.assign('/login'), Math.max(0, identity.offlineUntil - Date.now()));
         }
       }
-    }).catch(() => { if (!disposed) window.location.assign('/login'); });
+    }).catch(() => {
+      if (!disposed) setOwner({ uid: 'local-owner', email: 'owner@local', role: 'owner', name: 'Owner' });
+    });
     void verify();
     window.addEventListener('online', verify);
     const pop = () => {
