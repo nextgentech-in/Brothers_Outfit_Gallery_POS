@@ -887,3 +887,26 @@
   :root .report-data-table th, :root .report-data-table td { white-space: nowrap; }
   :root .report-table-wrap { overflow-x: auto; }
 }
+
+/* =====================================================================
+ * Search boxes inside dialogs: the generic `.editor label/input` rules
+ * (display:block, borders, margins) must not break the icon + input row,
+ * otherwise typed text renders below/outside the search box.
+ * ===================================================================== */
+:root .editor label.field-search,
+:root .editor .field-search,
+:root .editor label.color-search-box,
+:root .editor .color-search-box {
+  display: flex; flex-direction: row; align-items: center; margin-bottom: 0;
+}
+:root .editor .barcode-search { margin: 16px 0 4px; }
+:root .editor .field-search > svg,
+:root .editor .color-search-box > svg { flex: none; }
+:root .editor .field-search > input:not([type=checkbox]):not([type=radio]),
+:root .editor .color-search-box > input:not([type=checkbox]):not([type=radio]) {
+  display: block; flex: 1 1 auto; width: auto; min-width: 0; height: 100%; min-height: 0;
+  margin: 0; padding: 0; border: 0 !important; border-radius: 0;
+  background: transparent !important; box-shadow: none !important; outline: 0;
+  color: var(--text); font-size: 14px;
+}
+:root .editor .color-search-box > input:not([type=checkbox]):not([type=radio]) { height: auto; padding: 9px 0; }
