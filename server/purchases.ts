@@ -11,7 +11,7 @@ import { colorHex } from '../shared/colors.js';
 import { readProductNumberCounter, writeProductNumberCounter, formatBarcode } from './productNumbering.js';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const cash = (n: number) => Math.round(n * 100);
-const failure = (res: any, e: any) => res.status(e.status || 503).json({ error: e.status ? e.message : 'Purchase result is unconfirmed. Retry with the same reference.' });
+const failure = (res: any, e: any) => { const client = e?.status >= 400 && e?.status < 500; res.status(client ? e.status : 503).json({ error: client ? e.message : 'Purchase result is unconfirmed. Retry with the same reference.' }); };
 const reject = (message: string, status = 422): never => { throw Object.assign(new Error(message), { status }); };
 export const purchasesRouter = Router();
 async function receive(db: Firestore, tx: Transaction, input: PurchaseInput) {

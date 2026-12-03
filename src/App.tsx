@@ -18,7 +18,7 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
   if (response.status === 401 && !url.includes('/auth/')) window.location.assign('/login');
   if (!(response.headers.get('content-type') || '').includes('application/json')) throw new Error('The admin API is not connected on this deployment. Check the Vercel function and environment settings.');
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Something went wrong. Please retry.');
+  if (!response.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Please retry.'), { status: response.status });
   return data;
 }
 async function post<T>(url: string, body: unknown): Promise<T> {
@@ -35,7 +35,7 @@ export function App() {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#131315' : '#ffffff');
     localStorage.setItem('bo-theme-v2', dark ? 'dark' : 'light');
   }, [dark]);
-  return <><div className="ambient ambient-one" /><div className="ambient ambient-two" />{window.location.pathname === '/enroll' ? <EnrollDevice /> : <Workspace dark={dark} toggleTheme={() => setDark(!dark)} />}</>;
+  return <><div className="ambient ambient-one" /><div className="ambient ambient-two" />{window.location.pathname === '/login' ? <Login /> : window.location.pathname === '/enroll' ? <EnrollDevice /> : <Workspace dark={dark} toggleTheme={() => setDark(!dark)} />}</>;
 }
 function Login() {
   if (new URLSearchParams(location.search).has('desktop-pair')) return <DesktopPairing />;
@@ -145,8 +145,11 @@ function Workspace({ dark, toggleTheme }: { dark: boolean; toggleTheme: () => vo
           expiryTimer = window.setTimeout(() => window.location.assign('/login'), Math.max(0, identity.offlineUntil - Date.now()));
         }
       }
-    }).catch(() => {
-      if (!disposed) setOwner({ uid: 'local-owner', email: 'owner@local', role: 'owner', name: 'Owner' });
+    }).catch(cause => {
+      if (disposed) return;
+      // A hosted POS that requires sign-in answers 401: go to the PIN screen.
+      if ((cause as { status?: number }).status === 401) { window.location.assign('/login'); return; }
+      setOwner({ uid: 'local-owner', email: 'owner@local', role: 'owner', name: 'Owner' });
     });
     void verify();
     window.addEventListener('online', verify);

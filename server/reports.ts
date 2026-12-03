@@ -14,7 +14,7 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const paise = (v: unknown) => Math.round(Number(v || 0) * 100);
 const rupees = (p: number) => p / 100;
 const reject = (msg: string, status = 422): never => { throw Object.assign(new Error(msg), { status }); };
-const fail = (res: any, e: any) => res.status(e.status || 503).json({ error: e.status ? e.message : 'Report data currently unavailable.' });
+const fail = (res: any, e: any) => { const client = e?.status >= 400 && e?.status < 500; res.status(client ? e.status : 503).json({ error: client ? e.message : 'Report data currently unavailable.' }); };
 
 import { mergeCosts, readAllCosts } from './productCosts.js';
 export const reportsRouter = Router();

@@ -253,8 +253,32 @@ commerceRouter.get('/barcode/render', (req, res) => {
     res.status(400).json({ error: 'Barcode rendering failed.' });
   }
 });
+// The command palette searches as the cashier types (150 ms debounce). Reading
+// whole collections for every keystroke is the most expensive POS request, so
+// one corpus read is shared by concurrent searches and reused for 4 seconds.
+const SEARCH_CORPUS_MS = 4000;
+type SearchCorpus = Awaited<ReturnType<typeof loadSearchCorpus>>;
+const searchCorpusCache = new WeakMap<object, { at: number; promise: Promise<SearchCorpus> }>();
+function loadSearchCorpus(db: ReturnType<typeof firebase>['db']) {
+  return Promise.all([
+    db.collection('products').select('isDeleted', 'productNumber', 'barcode', 'variants', 'name', 'sku', 'brand', 'category', 'subCategory',
+      'design', 'fabric', 'price', 'salePrice', 'mrp', 'stock', 'quantity').get(),
+    db.collection('users').get(),
+    db.collection('erp_customerProfiles').get(),
+    db.collection('erp_suppliers').get(),
+    db.collection('orders').orderBy('createdAt', 'desc').limit(150).get()
+  ]);
+}
+function readSearchCorpus(db: ReturnType<typeof firebase>['db']) {
+  const cached = searchCorpusCache.get(db);
+  if (cached && Date.now() - cached.at < SEARCH_CORPUS_MS) return cached.promise;
+  const promise = loadSearchCorpus(db);
+  searchCorpusCache.set(db, { at: Date.now(), promise });
+  promise.catch(() => { if (searchCorpusCache.get(db)?.promise === promise) searchCorpusCache.delete(db); });
+  return promise;
+}
 commerceRouter.get('/search', async (req, res) => {
-  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
   if (!query) {
     res.json({ products: [], customers: [], suppliers: [], orders: [] });
     return;
@@ -266,13 +290,7 @@ commerceRouter.get('/search', async (req, res) => {
     const isNum = /^\d+$/.test(cleanNum);
     const parsedNum = isNum ? parseInt(cleanNum, 10) : null;
 
-    const [productsSnap, usersSnap, profilesSnap, suppliersSnap, ordersSnap] = await Promise.all([
-      db.collection('products').get(),
-      db.collection('users').get(),
-      db.collection('erp_customerProfiles').get(),
-      db.collection('erp_suppliers').get(),
-      db.collection('orders').orderBy('createdAt', 'desc').limit(150).get()
-    ]);
+    const [productsSnap, usersSnap, profilesSnap, suppliersSnap, ordersSnap] = await readSearchCorpus(db);
 
     const products: any[] = [];
     for (const doc of productsSnap.docs) {

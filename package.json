@@ -22,7 +22,10 @@
     "migrate:product-numbers": "tsx scripts/migrate-product-numbers.ts",
     "migrate:private-costs": "tsx scripts/migrate-private-costs.ts",
     "migrate:color-caps": "tsx scripts/migrate-color-caps.ts",
-    "backup:restore": "tsx scripts/restore-backup.ts"
+    "backup:restore": "tsx scripts/restore-backup.ts",
+    "backup:db": "node scripts/firestore-backup.mjs backup",
+    "backup:verify": "node scripts/firestore-backup.mjs verify",
+    "backup:full-restore": "node scripts/firestore-backup.mjs restore"
   },
   "dependencies": {
     "@bwip-js/node": "^4.11.4",

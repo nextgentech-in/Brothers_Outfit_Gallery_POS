@@ -37,6 +37,8 @@ export function memoryFirestore(db: Firestore) {
     where(field: string, operator: string, value: unknown) { return new Query(this.path, [...this.filters, [field, operator, value]], this.order, this.count); }
     orderBy(field: string, direction = 'asc') { return new Query(this.path, this.filters, [field, direction], this.count); }
     limit(count: number) { return new Query(this.path, this.filters, this.order, count); }
+    // Field projections only shrink documents in Firestore; the double returns whole documents.
+    select(..._fields: string[]) { return this; }
     async get() {
       let docs = [...records].filter(([path, data]) => path.startsWith(`${this.path}/`) && path.split('/').length === this.path.split('/').length + 1 &&
         this.filters.every(([field, op, value]) => { const a=data[field]?.toMillis?.() ?? data[field], b=(value as any)?.toMillis?.() ?? (value instanceof Date ? value.getTime() : value); return op === 'in' ? (value as unknown[]).includes(data[field]) : op === '>=' ? a>=b : op === '<' ? a<b : a===b; }))

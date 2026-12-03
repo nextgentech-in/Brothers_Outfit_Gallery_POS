@@ -18,7 +18,7 @@ const dueDate = z.string().refine(value => validDueDate(value) && value >= shopD
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 function fail(res: Response, error: unknown) {
   const status = Number((error as { status?: number })?.status || 503);
-  res.status(status >= 400 && status < 500 ? status : 503).json({ error: status < 500 ? (error as Error).message : 'Credit records are unavailable. No change was confirmed.' });
+  res.status(status >= 400 && status < 500 ? status : 503).json({ error: status >= 400 && status < 500 ? (error as Error).message : 'Credit records are unavailable. No change was confirmed.' });
 }
 creditRouter.get('/credit/customers', async (_req, res) => {
   try {

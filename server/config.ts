@@ -41,6 +41,15 @@ const pairingOrigin = z.url().parse(env.ADMIN_PAIRING_ORIGIN || 'https://brother
 if (!pairingOrigin.startsWith('https://') || new URL(pairingOrigin).origin !== pairingOrigin)
   throw new Error('ADMIN_PAIRING_ORIGIN must be an HTTPS origin.');
 
+// Whether requests without a session act as the owner. Local shop previews are
+// open by default; a hosted (production) POS requires sign-in unless the
+// operator explicitly sets POS_OPEN_ACCESS=true.
+export function resolveOpenAccess(value: string | undefined, isProduction: boolean) {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return !isProduction;
+}
+
 export const config = {
   backupDirectory: env.POS_BACKUP_DIR || '',
   production, port, origin, pairingOrigin, host: env.ADMIN_HOST || '127.0.0.1',
@@ -51,6 +60,7 @@ export const config = {
   adminPin: env.ADMIN_PIN,
   sessionSecret,
   deviceAccessEnabled: env.ADMIN_DEVICE_ACCESS !== 'disabled',
+  openAccess: resolveOpenAccess(env.POS_OPEN_ACCESS, production),
   erpSyncSecret: env.ERP_SYNC_SECRET || '',
   imagekitPrivateKey: env.IMAGEKIT_PRIVATE_KEY || '',
   delhivery: {

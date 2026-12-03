@@ -25,5 +25,5 @@ staffRouter.post('/staff/save',async(req,res)=>{
  if(input.pin&&all.docs.some(d=>d.id!==input.id&&d.data().active&&pinMatches(input.pin!,d.data().salt,d.data().pinHash)))throw Object.assign(new Error('This PIN is already assigned.'),{status:409});
  const ref=db.collection('erp_staff').doc(input.id||`staff-${input.requestId}`),old=await tx.get(ref);if(input.id&&!old.exists)throw Object.assign(new Error('Staff member not found.'),{status:404});
  tx.set(ref,{name:input.name,role:input.role,active:input.active,...(input.pin?{salt,pinHash}:{}),updatedAt:FieldValue.serverTimestamp()},{merge:true});return {id:ref.id};});res.json(result);
- }catch(e){res.status((e as any).status||503).json({error:(e as any).status?(e as Error).message:'Staff change unconfirmed. Retry using the same reference.'});}
+ }catch(e){const status=Number((e as any)?.status),client=status>=400&&status<500;res.status(client?status:503).json({error:client?(e as Error).message:'Staff change unconfirmed. Retry using the same reference.'});}
 });

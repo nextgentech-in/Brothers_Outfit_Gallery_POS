@@ -16,7 +16,7 @@ const requestId = z.string().min(12).max(128).regex(/^[\w.:-]+$/);
 const money = z.number().finite().min(0).max(10000000).refine(n => Math.abs(n*100-paise(n))<.00001);
 const method = z.enum(['cash','upi','card']);
 const reject = (message: string, status=422): never => { throw Object.assign(new Error(message), {status}); };
-const fail = (res: any, e: any) => res.status(e.status || 503).json({error:e.status ? e.message : 'Records unavailable. No change was confirmed.'});
+const fail = (res: any, e: any) => { const client = e?.status >= 400 && e?.status < 500; res.status(client ? e.status : 503).json({error: client ? e.message : 'Records unavailable. No change was confirmed.'}); };
 export const operationsRouter = Router();
 function range(from: unknown, to: unknown) {
   if (!validDueDate(from) || !validDueDate(to) || from > to) reject('Choose valid start and end dates.');

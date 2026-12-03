@@ -172,7 +172,12 @@ export function createApp(options: AppOptions = {}) {
           : setupError || 'Admin sign-in is not configured on this host.' });
     }
   });
-  const requireAuth = Boolean(options.auth);
+  // Tests inject an auth service to force sign-in. Otherwise sign-in follows
+  // config.openAccess: required on a hosted (production) POS by default.
+  const requireAuth = Boolean(options.auth) || !config.openAccess;
+  if (!requireAuth && config.production) {
+    console.warn('POS_OPEN_ACCESS=true: every visitor to this hosted POS acts as the owner. Remove it to require the shop PIN.');
+  }
   const defaultOwner = { uid: 'local-owner', email: 'owner@local', role: 'owner' as const, name: 'Owner' };
   const authenticate: RequestHandler = async (req, res, next) => {
     const cookie = cookieValue(req, sessionName);
@@ -288,9 +293,14 @@ async function readDashboard(): Promise<DashboardSummary> {
     customerName?: unknown; shippingAddress?: { fullName?: unknown }; createdAt?: { toDate?: () => Date } };
   const db = firebase().db;
   const [productDocs, orderDocs, customers, orderCount, syncDocs, costs] = await Promise.all([
-    db.collection('products').get(), db.collection('orders').orderBy('createdAt', 'desc').limit(200).get(),
+    // Projections: the dashboard needs stock and identity fields only, not
+    // descriptions, images or full addresses, which dominate document size.
+    db.collection('products').select('isDeleted', 'name', 'sku', 'isDemo', 'preview', 'isPreview', 'isSample', 'variants', 'stock', 'quantity',
+      'reserved', 'reorderThreshold', 'gstEnabled', 'gstPercent', 'costPrice', 'cost_price', 'purchasePrice', 'purchase_price').get(),
+    db.collection('orders').orderBy('createdAt', 'desc').limit(200)
+      .select('status', 'createdBy', 'totalAmount', 'total', 'returnedAmount', 'customerName', 'shippingAddress.fullName', 'createdAt').get(),
     db.collection('users').count().get(), db.collection('orders').count().get(),
-    db.collection('erp_syncLog').orderBy('createdAt', 'desc').limit(100).get(), readAllCosts(db)
+    db.collection('erp_syncLog').orderBy('createdAt', 'desc').limit(100).select('status').get(), readAllCosts(db)
   ]);
   const products = productDocs.docs.filter(doc => {
     const data = doc.data();

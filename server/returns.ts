@@ -13,7 +13,7 @@ import { returnAmounts } from '../shared/returns.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=z.string().min(1).max(128).regex(/^[\w.:-]+$/), money=z.number().finite().min(0).max(10000000);
 const reject=(message:string,status=422):never=>{throw Object.assign(new Error(message),{status});};
-const fail=(res:any,e:any)=>res.status(e.status||503).json({error:e.status?e.message:'Return result unconfirmed. Retry using the same reference.'});
+const fail=(res:any,e:any)=>{const client=e?.status>=400&&e?.status<500;res.status(client?e.status:503).json({error:client?e.message:'Return result unconfirmed. Retry using the same reference.'});};
 export const returnsRouter=Router();
 const schema=z.object({requestId:id.min(12),orderId:id,reason:z.string().trim().min(3).max(500),
  lines:z.array(z.object({index:z.number().int().min(0),quantity:z.number().int().min(1).max(10000),restock:z.boolean().default(true)}).strict()).min(1).max(30).optional(),
