@@ -10,7 +10,7 @@ function ruleFrom(form: FormData): RewardRule {
 function RewardRuleFields({ rule }: { rule?: RewardRule }) {
   return <>
     <label>Earn rate (%)<input name="rewardRate" type="number" min="0" max="100" step="0.01" defaultValue={rule?.rate ?? 0} required /></label>
-    <small>Coins accumulate at this percentage of every bill amount, including credit bills. Coins do not reduce the bill. Whole coins are rounded down. Set 0% to pause earning.</small>
+    <small>Coins accumulate at this percentage of every bill amount, including credit bills. Redeeming coins deducts them from the customer's Firebase coin balance without reducing the bill amount. Set 0% to pause earning.</small>
   </>;
 }
 

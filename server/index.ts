@@ -8,6 +8,7 @@ import { createApp } from './app.js';
 import { firebase } from './firebase.js';
 import { deliverInvoice, whatsappReady } from './whatsapp.js';
 import { customerMessagesReady, processCustomerMessages } from './customerMessages.js';
+import { dispatchNextBirthdayWish } from './birthdayWishes.js';
 
 const app = createApp();
 const server = createServer(app);
@@ -50,6 +51,7 @@ const deliveryWorker = setInterval(async () => {
     const pending = await db.collection('erp_syncLog').where('status', '==', 'awaiting_provider').limit(20).get();
     for (const event of pending.docs) await deliverInvoice(db, event.id);
     await processCustomerMessages(db);
+    await dispatchNextBirthdayWish(db);
   } catch { /* A pending outbox record remains for the next attempt. */ }
   finally { deliveryWorkerBusy = false; }
 }, 45_000);

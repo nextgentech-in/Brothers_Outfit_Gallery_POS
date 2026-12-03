@@ -43,6 +43,23 @@ export function createApp(options: AppOptions = {}) {
   }} : false, strictTransportSecurity: config.production ? { maxAge: 31536000 } : false }));
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(whatsappWebhook);
+  app.all('/api/cron/birthday-wishes', async (req, res) => {
+    const secret = process.env.CRON_SECRET || '';
+    const authHeader = req.get('authorization') || '';
+    const secretBuf = Buffer.from(`Bearer ${secret}`);
+    const authBuf = Buffer.from(authHeader);
+    if (!secret || secretBuf.length !== authBuf.length || !timingSafeEqual(secretBuf, authBuf)) {
+      res.status(401).json({ error: 'Unauthorized cron request.' });
+      return;
+    }
+    try {
+      const { dispatchNextBirthdayWish } = await import('./birthdayWishes.js');
+      const result = await dispatchNextBirthdayWish(firebase().db);
+      res.json(result);
+    } catch {
+      res.status(503).json({ error: 'Birthday wish dispatch failed.' });
+    }
+  });
   app.use('/api', rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }));
   app.post('/api/internal/receipt', rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }),
     express.raw({ type: 'application/json', limit: '4kb' }), async (req, res) => {
@@ -150,18 +167,26 @@ export function createApp(options: AppOptions = {}) {
           : setupError || 'Admin sign-in is not configured on this host.' });
     }
   });
+  const requireAuth = Boolean(options.auth);
+  const defaultOwner = { uid: 'local-owner', email: 'owner@local', role: 'owner' as const, name: 'Owner' };
   const authenticate: RequestHandler = async (req, res, next) => {
     const cookie = cookieValue(req, sessionName);
     if (cookie) {
-      try { res.locals.owner = await auth.verify(cookie); next(); return; } catch { /* Fail closed. */ }
+      try { res.locals.owner = await auth.verify(cookie); next(); return; } catch { /* Fail closed when auth required. */ }
     }
+    if (!requireAuth) { res.locals.owner = defaultOwner; next(); return; }
     if (req.path.startsWith('/api/')) res.status(401).json({ error: 'Sign in to continue.' });
     else res.redirect(303, '/login');
   };
   app.use('/api', async (req, res, next) => {
     const cookie = cookieValue(req, sessionName);
-    if (!cookie) { res.status(401).json({ error: 'Sign in to continue.' }); return; }
-    auth.verify(cookie).then(owner => { res.locals.owner = owner; next(); }).catch(() => res.status(401).json({ error: 'Sign in to continue.' }));
+    if (cookie) {
+      try { res.locals.owner = await auth.verify(cookie); next(); return; } catch {
+        if (requireAuth) { res.status(401).json({ error: 'Sign in to continue.' }); return; }
+      }
+    }
+    if (!requireAuth) { res.locals.owner = defaultOwner; next(); return; }
+    res.status(401).json({ error: 'Sign in to continue.' });
   });
   app.get('/api/auth/me', (_req, res) => res.json(res.locals.owner));
   app.use('/api', (req,res,next) => {

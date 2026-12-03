@@ -1,5 +1,5 @@
 import { localizedDraft, type DraftLanguage } from '../shared/whatsappDraft';
-import { readAdmin } from './adminApi';
+import { readAdmin, writeAdmin } from './adminApi';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { MessageCircle, RefreshCw } from 'lucide-react';
 import { mobileNumber, type Customer } from '../shared/customers';
@@ -18,6 +18,7 @@ export function CustomerWhatsAppDialog({ customer, shopName, onClose, initialCre
   useEffect(() => { if (!initialCredit && customer.customerKey) void readAdmin<any>(`credit/customers/${customer.customerKey}`).then(data => setCredit(data.customer.summary)).catch(() => {}); }, []);
   const [editedMessage, setEditedMessage] = useState<string | null>(null);
   const [error, setError] = useState(''), [openedUrl, setOpenedUrl] = useState('');
+  const [autoSending, setAutoSending] = useState(false), [autoSentNotice, setAutoSentNotice] = useState('');
   const phone = mobileNumber(customer.phone), name = customer.fullName.trim() || 'Customer';
   const shop = shopName.trim() || 'Brothers Outfit Gallery';
   const amountText = Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -53,6 +54,23 @@ export function CustomerWhatsAppDialog({ customer, shopName, onClose, initialCre
     window.open(url, '_blank', 'noopener,noreferrer'); setOpenedUrl(url);
   }
 
+  async function autoSendBirthday() {
+    if (autoSending) return;
+    setError(''); setAutoSentNotice('');
+    if (!phone) { setError('This customer needs a valid mobile number before sending.'); return; }
+    if (!message.trim()) { setError('Write a birthday wish message first.'); return; }
+    if (message.length > 2000) { setError('Keep auto-sent birthday messages within 2,000 characters.'); return; }
+    setAutoSending(true);
+    try {
+      await writeAdmin('whatsapp/birthday-wish', { phone, name, message: message.trim() });
+      setAutoSentNotice(`Birthday wish sent on WhatsApp to ${name}!`);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setAutoSending(false);
+    }
+  }
+
   return <dialog ref={dialog} className="whatsapp-compose-dialog glass" aria-labelledby="whatsapp-compose-title"
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <form onSubmit={openWhatsApp} noValidate={editedMessage !== null}>
@@ -76,8 +94,10 @@ export function CustomerWhatsAppDialog({ customer, shopName, onClose, initialCre
         <label className="whatsapp-message-label">Message<textarea aria-label="Message" className="whatsapp-message-preview" rows={7} required maxLength={4000} value={message} onChange={event => { setEditedMessage(event.target.value); setError(''); }} /></label>
         <small className="whatsapp-character-count">{message.length.toLocaleString('en-IN')} / 4,000 characters</small></>}
       {error && <p className="error-banner" role="alert">{error}</p>}
+      {autoSentNotice && <p className="success-banner" role="status">{autoSentNotice}</p>}
       {openedUrl && <p className="notice" role="status">Continue in WhatsApp and tap Send. If it did not open, <a href={openedUrl} target="_blank" rel="noopener noreferrer">open the prepared message again</a>.</p>}
       <footer><button type="button" className="button secondary" onClick={onClose}>Cancel</button>
+        {kind === 'birthday' && <button type="button" className="button primary" disabled={!phone || autoSending} onClick={() => void autoSendBirthday()}>{autoSending ? 'Sending…' : 'Auto send · Shop WhatsApp'}</button>}
         <button type="submit" className="button whatsapp-send" disabled={!phone || !kind}><MessageCircle size={17} />Send · Open WhatsApp</button></footer>
       <p className="microcopy">Uses the WhatsApp account signed in on this device. No WhatsApp API connection is needed.</p>
     </form>

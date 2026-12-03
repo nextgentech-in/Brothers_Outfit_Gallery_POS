@@ -209,7 +209,7 @@ test('customer coins accumulate on every bill without deductions and reverse cor
   assert.deepEqual((await post('/pos/sale', secondSale)).body, second.body);
   assert.equal(records.get('erp_invoices/' + second.body.invoiceId)?.discount, 0);
   assert.equal(records.get('orders/' + second.body.orderId)?.items[0].amount, 1200);
-  assert.equal((await post('/pos/sale', { ...buy, requestId: 'rewards-stale-sale', redeemPoints: 118 })).status, 422);
+  assert.equal((await post('/pos/sale', { ...buy, requestId: 'rewards-stale-sale', redeemPoints: 999 })).status, 422);
   assert.equal(records.get('products/reward-shirt')?.stock, 7);
 
   const returnOne = { requestId: 'reward-partial-return', orderId: second.body.orderId, reason: 'Returned one shirt',

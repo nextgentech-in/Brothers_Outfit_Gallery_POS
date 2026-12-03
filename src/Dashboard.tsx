@@ -102,10 +102,26 @@ export interface DashboardReportData {
     supplierPaymentsDue: Array<{ purchaseId: string; supplierName: string; supplierInvoice: string; payable: number; date: string | null }>;
     pendingOrders: Array<{ id: string; customer: string; total: number; status: string; date: string | null }>;
     pendingRefunds: Array<{ returnId: string; orderId: string; amount: number }>;
-    birthdaysToday: Array<{ name: string; phone: string; dateOfBirth: string }>;
+    birthdaysToday: Array<{ name: string; phone: string; dateOfBirth: string; birthdayOffersOptIn?: boolean }>;
     lowStock: Array<{ id: string; name: string; sku: string; available: number; status: string }>;
   };
 }
+
+type WishAllPlan = {
+  date: string;
+  total: number;
+  eligible: number;
+  skipped: number;
+  breakdown: { optOut: number; invalidPhone: number; duplicate: number; alreadyWished: number };
+};
+type WishAllStatus = {
+  date: string;
+  active: boolean;
+  serverNow: number;
+  nextEligibleAt: number;
+  counts: { queued: number; sent: number; skipped: number; failed: number; unclear: number };
+  items: Array<{ id: string; name: string; phone: string; status: string; skipReason?: string; error?: string }>;
+};
 
 const money = (v: number) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -148,6 +164,10 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
   const [findBillOpen, setFindBillOpen] = useState(false);
   const [dailyClosingOpen, setDailyClosingOpen] = useState(false);
   const [receiptInvoice, setReceiptInvoice] = useState<any | null>(null);
+  const [wishPlan, setWishPlan] = useState<WishAllPlan | null>(null);
+  const [wishStatus, setWishStatus] = useState<WishAllStatus | null>(null);
+  const [wishConfirmOpen, setWishConfirmOpen] = useState(false);
+  const [wishBusy, setWishBusy] = useState(false);
 
   // Role permissions
   const isCashier = role === 'cashier';
@@ -197,9 +217,59 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
     }
   }, [fromDate, toDate, channel, refreshOffline]);
 
+  const loadWishStatus = useCallback(async () => {
+    try {
+      const res = await readAdmin<{ plan: WishAllPlan; status: WishAllStatus }>('dashboard/birthdays/wish-all/status');
+      setWishPlan(res.plan);
+      setWishStatus(res.status);
+    } catch { /* Non-fatal if wish status cannot load yet. */ }
+  }, []);
+
   useEffect(() => {
     void loadDashboard();
-  }, [loadDashboard]);
+    void loadWishStatus();
+  }, [loadDashboard, loadWishStatus]);
+  useEffect(() => {
+    if (!wishStatus || wishStatus.counts.queued <= 0 || !wishStatus.nextEligibleAt) return;
+    const waitMs = Math.max(1000, wishStatus.nextEligibleAt - wishStatus.serverNow + 350);
+    const timer = window.setTimeout(() => {
+      void writeAdmin<{ status: WishAllStatus }>('dashboard/birthdays/wish-all/tick', {})
+        .then(res => setWishStatus(res.status))
+        .catch(() => {});
+    }, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [wishStatus]);
+
+  async function openWishAllConfirm() {
+    if (wishBusy) return;
+    setWishBusy(true); setError('');
+    try {
+      const res = await readAdmin<{ plan: WishAllPlan; status: WishAllStatus }>('dashboard/birthdays/wish-all/status');
+      setWishPlan(res.plan);
+      setWishStatus(res.status);
+      setWishConfirmOpen(true);
+    } catch (cause) {
+      setError((cause as Error).message || 'Could not load birthday wish preview.');
+    } finally {
+      setWishBusy(false);
+    }
+  }
+
+  async function confirmWishAll() {
+    if (wishBusy) return;
+    setWishBusy(true); setError(''); setNotice('');
+    try {
+      const res = await writeAdmin<{ plan: WishAllPlan; status: WishAllStatus }>('dashboard/birthdays/wish-all/start', {});
+      setWishPlan(res.plan);
+      setWishStatus(res.status);
+      setWishConfirmOpen(false);
+      setNotice(`Birthday wish queue started (${res.status.counts.sent} sent, ${res.status.counts.queued} queued, ${res.status.counts.skipped} skipped).`);
+    } catch (cause) {
+      setError((cause as Error).message || 'Could not start birthday wishes.');
+    } finally {
+      setWishBusy(false);
+    }
+  }
   useEffect(()=>{
     const refresh=()=>{if(navigator.onLine&&document.visibilityState!=='hidden')void loadDashboard(true);};
     window.addEventListener('focus',refresh);window.addEventListener('online',refresh);document.addEventListener('visibilitychange',refresh);
@@ -1042,30 +1112,87 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
                   <Cake size={16} style={{ color: '#3B82F6' }} />
                   <span>Customer Birthdays Today 🎂</span>
                 </div>
-                <span className="dashboard-task-badge blue">
-                  {data.tasks.birthdaysToday.length} Birthdays
-                </span>
+                <div className="wish-all-header-actions">
+                  <span className="dashboard-task-badge blue">
+                    {data.tasks.birthdaysToday.length} Birthdays
+                  </span>
+                  {canViewFinancials && (
+                    <button
+                      type="button"
+                      className="dashboard-task-btn primary"
+                      disabled={wishBusy}
+                      onClick={() => void openWishAllConfirm()}
+                    >
+                      <MessageCircle size={12} />
+                      {wishBusy ? 'Checking…' : 'Wish All'}
+                    </button>
+                  )}
+                </div>
               </div>
+              {wishConfirmOpen && wishPlan && (
+                <div className="wish-all-confirm" role="region" aria-label="Confirm Wish All">
+                  <p>
+                    <strong>{wishPlan.total} mein se {wishPlan.eligible} customers ko birthday wish bhejna hai</strong>
+                    {wishPlan.skipped > 0 ? ` (${wishPlan.skipped} skipped: ${[
+                      wishPlan.breakdown.optOut ? `${wishPlan.breakdown.optOut} opt-out` : '',
+                      wishPlan.breakdown.invalidPhone ? `${wishPlan.breakdown.invalidPhone} invalid number` : '',
+                      wishPlan.breakdown.duplicate ? `${wishPlan.breakdown.duplicate} duplicate` : '',
+                      wishPlan.breakdown.alreadyWished ? `${wishPlan.breakdown.alreadyWished} already wished` : ''
+                    ].filter(Boolean).join(', ')})` : ''}.
+                  </p>
+                  <div className="wish-all-confirm-actions">
+                    <button type="button" className="dashboard-task-btn primary" disabled={wishBusy || wishPlan.eligible === 0} onClick={() => void confirmWishAll()}>
+                      {wishBusy ? 'Starting…' : 'Confirm & Send'}
+                    </button>
+                    <button type="button" className="dashboard-task-btn" disabled={wishBusy} onClick={() => setWishConfirmOpen(false)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+              {wishStatus && wishStatus.active && (
+                <div className="wish-all-progress" role="status">
+                  <span className="wish-stat queued">Queued: {wishStatus.counts.queued}</span>
+                  <span className="wish-stat sent">Sent: {wishStatus.counts.sent}</span>
+                  <span className="wish-stat skipped">Skipped: {wishStatus.counts.skipped}</span>
+                  <span className="wish-stat failed">Failed: {wishStatus.counts.failed}</span>
+                  {wishStatus.counts.unclear > 0 && (
+                    <span className="wish-stat unclear">Check before retry: {wishStatus.counts.unclear}</span>
+                  )}
+                </div>
+              )}
               <div className="dashboard-task-items">
-                {data.tasks.birthdaysToday.map((cust, idx) => (
+                {data.tasks.birthdaysToday.map((cust, idx) => {
+                  const rawPhone = (cust.phone || '').replace(/\D/g, '');
+                  const normPhone = rawPhone.length === 10 ? `91${rawPhone}` : rawPhone;
+                  const queueItem = wishStatus?.items.find(item => item.phone && item.phone === normPhone);
+                  return (
                   <div key={idx} className="dashboard-task-item">
                     <div className="dashboard-task-item-desc">
                       <strong>{cust.name}</strong>
-                      <small>{cust.phone} · Birthday Today</small>
+                      <small>
+                        {cust.phone || 'No phone'} · Birthday Today
+                        {queueItem && (
+                          <span className={`wish-item-pill ${queueItem.status}`}>
+                            {queueItem.status === 'unclear' ? 'Check before retry' : queueItem.status}
+                          </span>
+                        )}
+                      </small>
                     </div>
                     <div className="dashboard-task-actions">
                       <button
                         type="button"
                         className="dashboard-task-btn"
                         onClick={() => handleWhatsAppBirthday(cust)}
-                        title="Send Happy Birthday greeting with offer"
+                        title="Open WhatsApp chat manually (does not auto-mark as sent)"
                       >
                         <MessageCircle size={12} />
                         WhatsApp Wish
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

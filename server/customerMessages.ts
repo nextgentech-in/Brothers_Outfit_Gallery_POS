@@ -6,13 +6,19 @@ export const customerMessagesReady = () => config.whatsapp.paidTemplatesEnabled 
   /^\d+$/.test(config.whatsapp.phoneNumberId) && Boolean(config.whatsapp.accessToken && config.whatsapp.creditTemplateName);
 export function queueCustomerMessage(db: Firestore, tx: Transaction, id: string, details: {
   customerKey: string; name: string; phone: string; action: string; amount: number; balance: number; dueDate: string; consent: boolean;
+  invoiceId?: string; billTotal?: number; paidAmount?: number; message?: string;
 }) {
   tx.create(db.collection('erp_customerMessages').doc(id), { ...details, status: details.consent ? 'pending' : 'consent_missing',
     attempts: 0, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
 }
 export async function deliverCustomerMessage(db: Firestore, id: string) {
-  if (!customerMessagesReady()) return { status: 'pending', reason: 'provider_not_configured' };
   const ref = db.collection('erp_customerMessages').doc(id);
+  const cloud = customerMessagesReady();
+  const linked = !cloud && Boolean((await db.collection('erp_privateDevices').doc('whatsapp').get()).data()?.linked);
+  if (!cloud && !linked) {
+    const snap = await ref.get();
+    return { status: String(snap.data()?.status || 'pending'), reason: 'provider_not_configured' };
+  }
   const claim = await db.runTransaction(async tx => {
     const snapshot = await tx.get(ref), event = snapshot.data();
     if (!event) return null;
@@ -31,6 +37,20 @@ export async function deliverCustomerMessage(db: Firestore, id: string) {
     return event;
   });
   if (!claim) return { status: 'skipped' };
+  if (!cloud) {
+    if (!claim.message) return { status: 'pending', reason: 'provider_not_configured' };
+    try {
+      const { runDevice } = await import('./waDevice.js');
+      const messageId = await runDevice(db, { text: { phone: mobileNumber(claim.phone), text: String(claim.message) } });
+      await ref.update({ status: 'accepted', providerMessageId: messageId, provider: 'linked', error: null, leaseUntil: null, updatedAt: FieldValue.serverTimestamp() });
+      return { status: 'accepted' };
+    } catch (error) {
+      const code = String((error as { code?: string }).code || 'linked_outcome_unknown');
+      const status = (error as { permanent?: boolean }).permanent ? 'failed' : 'unknown';
+      await ref.update({ status, error: code, leaseUntil: null, updatedAt: FieldValue.serverTimestamp() });
+      return { status };
+    }
+  }
   try {
     const response = await fetch(`https://graph.facebook.com/${config.whatsapp.graphVersion}/${config.whatsapp.phoneNumberId}/messages`, {
       method: 'POST', headers: { Authorization: `Bearer ${config.whatsapp.accessToken}`, 'Content-Type': 'application/json' },
@@ -57,7 +77,9 @@ export async function deliverCustomerMessage(db: Firestore, id: string) {
   }
 }
 export async function processCustomerMessages(db: Firestore) {
-  if (!customerMessagesReady()) return { processed: 0, configured: false };
+  const cloud = customerMessagesReady();
+  const linked = !cloud && Boolean((await db.collection('erp_privateDevices').doc('whatsapp').get()).data()?.linked);
+  if (!cloud && !linked) return { processed: 0, configured: false };
   const pending = await db.collection('erp_customerMessages').where('status', 'in', ['pending', 'processing']).limit(20).get();
   for (const doc of pending.docs) await deliverCustomerMessage(db, doc.id);
   return { processed: pending.size, configured: true };

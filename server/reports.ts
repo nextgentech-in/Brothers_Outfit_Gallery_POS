@@ -345,7 +345,8 @@ reportsRouter.get('/reports/dashboard-summary', async (req, res) => {
         birthdaysToday.push({
           name: c.name || 'Customer',
           phone: c.phone || '',
-          dateOfBirth: c.dateOfBirth
+          dateOfBirth: c.dateOfBirth,
+          birthdayOffersOptIn: c.birthdayOffersOptIn === true
         });
       }
     }
@@ -401,7 +402,7 @@ reportsRouter.get('/reports/dashboard-summary', async (req, res) => {
         supplierPaymentsDue: supplierPaymentTasks.slice(0, 10),
         pendingOrders: pendingOrdersList.slice(0, 10),
         pendingRefunds: pendingRefunds.slice(0, 10),
-        birthdaysToday: birthdaysToday.slice(0, 10),
+        birthdaysToday: birthdaysToday.slice(0, 50),
         lowStock: lowStockItems.slice(0, 10)
       }
     });

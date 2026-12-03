@@ -4,13 +4,15 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import { deviceSession } from './waDeviceStore.js';
 
-type Receipt = { phone: string; id: string; pdf: Buffer };
-type Request = { receipt?: Receipt; qr?: (image: string) => void; signal?: AbortSignal };
+type Receipt = { phone: string; id: string; pdf: Buffer; caption?: string };
+type TextMessage = { phone: string; text: string };
+type Request = { receipt?: Receipt; text?: TextMessage; qr?: (image: string) => void; signal?: AbortSignal };
 export async function runDevice(db: Firestore, request: Request) {
   let attempted = false;
+  const isSend = Boolean(request.receipt || request.text);
   try {
-    const store = await deviceSession(db, !request.receipt);
-    const deadline = AbortSignal.timeout(request.receipt ? 35000 : 95000);
+    const store = await deviceSession(db, !isSend);
+    const deadline = AbortSignal.timeout(isSend ? 35000 : 95000);
     const signal = request.signal ? AbortSignal.any([deadline, request.signal]) : deadline;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -27,7 +29,7 @@ export async function runDevice(db: Firestore, request: Request) {
               if (!current) return;
               try {
                 if (update.qr) {
-                  if (request.receipt) {
+                  if (isSend) {
                     await store.mark(false); throw new Error('Shop WhatsApp needs pairing again.');
                   }
                   const image = await QRCode.toDataURL(update.qr,{width:280,margin:4});
@@ -42,10 +44,16 @@ export async function runDevice(db: Firestore, request: Request) {
                 if (update.connection !== 'open') return;
                 await store.save();
                 if (!current || signal.aborted) return;
-                if (!request.receipt) { await store.mark(true); resolve('linked'); return; }
+                if (!isSend) { await store.mark(true); resolve('linked'); return; }
                 attempted = true;
-                const r = request.receipt;
-                const sent = await socket.sendMessage(r.phone+'@s.whatsapp.net',{document:r.pdf,mimetype:'application/pdf',fileName:r.id+'.pdf'});
+                const sent = request.receipt
+                  ? await socket.sendMessage(request.receipt.phone + '@s.whatsapp.net', {
+                      document: request.receipt.pdf,
+                      mimetype: 'application/pdf',
+                      fileName: request.receipt.id + '.pdf',
+                      ...(request.receipt.caption ? { caption: request.receipt.caption } : {})
+                    })
+                  : await socket.sendMessage(request.text!.phone + '@s.whatsapp.net', { text: request.text!.text });
                 if (!sent?.key.id) throw new Error('WhatsApp acceptance could not be confirmed.');
                 resolve(sent.key.id);
               } catch (error) { reject(error); }
@@ -62,7 +70,7 @@ export async function runDevice(db: Firestore, request: Request) {
       throw new Error('Pairing needs another attempt.');
     } finally { await store.release(); }
   } catch (error) {
-    if (request.receipt) throw Object.assign(new Error('Linked receipt failed'), {
+    if (isSend) throw Object.assign(new Error(error instanceof Error ? error.message : 'Linked WhatsApp send failed'), {
       code: attempted ? 'linked_outcome_unknown' : 'linked_not_sent', permanent: !attempted });
     throw error;
   }

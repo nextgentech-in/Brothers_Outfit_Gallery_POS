@@ -115,6 +115,7 @@ export function invoicePdf(invoice: Invoice): Buffer {
   }
 
   const redeemed = invoice.rewards?.redeemed ?? 0;
+  const coinValue = invoice.rewards?.redeemedValue ?? 0;
   const details = [
     ...(invoice.rewards && (invoice.rewards.earned || redeemed || invoice.rewards.balance)
       ? [`Coins: ${invoice.rewards.earned} earned, ${redeemed} used, ${invoice.rewards.balance} available`] : []),
@@ -123,8 +124,8 @@ export function invoicePdf(invoice: Invoice): Buffer {
     ...(Number(invoice.change) > 0 ? [`Change: ${money(invoice.change)}`] : []),
     ...(credit ? [`Repayment due: ${invoice.creditDueDate || 'Not recorded'}`] : [])
   ];
-  const totals = [['MRP total', money(subtotal)], ...(discount > redeemed ? [['Discount', '- ' + money(discount - redeemed)]] : []),
-    ...(redeemed ? [['Coin discount', '- ' + money(redeemed)]] : []),
+  const totals = [['MRP total', money(subtotal)], ...(discount > coinValue ? [['Discount', '- ' + money(discount - coinValue)]] : []),
+    ...(coinValue > 0 ? [['Coin discount', '- ' + money(coinValue)]] : []),
     ...(Number(invoice.tax) > 0 ? [['GST', money(invoice.tax)]] : [])];
   if (y + 121 + 15 * (totals.length + details.length) > bottom) nextPage(false);
   y += 22;
