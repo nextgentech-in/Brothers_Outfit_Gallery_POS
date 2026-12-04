@@ -17,6 +17,7 @@ import {
   DollarSign,
   Receipt,
   Lock,
+  Footprints,
   type LucideIcon
 } from 'lucide-react';
 
@@ -35,6 +36,7 @@ const ItemProfitReport = lazy(() => import('./profit/ItemProfitReport').then(mod
 
 const CustomerStatementReport = lazy(() => import('./party/CustomerStatementReport').then(module => ({ default: module.CustomerStatementReport })));
 const SupplierStatementReport = lazy(() => import('./party/SupplierStatementReport').then(module => ({ default: module.SupplierStatementReport })));
+const CustomerVisitsReport = lazy(() => import('./party/CustomerVisitsReport').then(module => ({ default: module.CustomerVisitsReport })));
 const OutstandingUdharReport = lazy(() => import('./party/OutstandingUdharReport').then(module => ({ default: module.OutstandingUdharReport })));
 const SupplierPayablesReport = lazy(() => import('./party/SupplierPayablesReport').then(module => ({ default: module.SupplierPayablesReport })));
 
@@ -78,6 +80,7 @@ const REPORT_GROUPS: ReportNavGroup[] = [
     items: [
       { id: 'customer_statement', label: 'Customer Statement', icon: UserCheck },
       { id: 'supplier_statement', label: 'Supplier Statement', icon: Building2 },
+      { id: 'customer_visits', label: 'Customer Visits', icon: Footprints },
       { id: 'outstanding_udhar', label: 'Outstanding Udhar', icon: Clock },
       { id: 'supplier_payables', label: 'Supplier Payables & Credits', icon: CreditCard }
     ]
@@ -95,7 +98,7 @@ const REPORT_GROUPS: ReportNavGroup[] = [
     items: [{ id: 'stock_gst', label: 'GST Stock Valuation', icon: Layers }]
   }
 ];
-const CORE_REPORTS = new Set(['sales', 'purchases', 'day_book', 'profit_loss', 'outstanding_udhar', 'expenses', 'daily_closing', 'stock_gst']);
+const CORE_REPORTS = new Set(['sales', 'purchases', 'day_book', 'profit_loss', 'outstanding_udhar', 'customer_visits', 'expenses', 'daily_closing', 'stock_gst']);
 
 function getReportFromUrl() {
   const report = new URLSearchParams(window.location.search).get('report');
@@ -208,6 +211,7 @@ export function ReportsWorkspace({
 
         {activeReport === 'customer_statement' && <CustomerStatementReport />}
         {activeReport === 'supplier_statement' && <SupplierStatementReport />}
+        {activeReport === 'customer_visits' && <CustomerVisitsReport />}
         {activeReport === 'outstanding_udhar' && <OutstandingUdharReport />}
         {activeReport === 'supplier_payables' && <SupplierPayablesReport />}
 

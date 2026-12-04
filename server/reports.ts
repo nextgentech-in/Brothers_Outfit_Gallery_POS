@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue, type Firestore, type Transaction, type DocumentData } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { firebase } from './firebase.js';
+import { customerKey } from './customerIdentity.js';
 import { idempotent } from './transactions.js';
 import { changeStock, fiscalYear } from './commerce.js';
 import { shopDate } from '../shared/customers.js';
@@ -763,6 +764,51 @@ reportsRouter.get('/purchases/returns', async (req, res) => {
   }
 });
 
+function shelfStock(product: DocumentData, sku: string) {
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  const target = variants.length ? variants.find((v: any) => v.sku === sku) : product.sku === sku || !product.sku ? product : null;
+  if (!target) return { onHand: 0, reserved: 0, available: 0, found: false };
+  const onHand = Number(target.stock ?? target.quantity ?? 0), reserved = Number(target.reserved ?? 0);
+  return { onHand, reserved, available: Math.max(0, onHand - reserved), found: true };
+}
+
+// HOW MUCH OF A PURCHASE CAN STILL GO BACK (per line: not yet returned AND still unsold in stock)
+reportsRouter.get('/purchases/:purchaseId/returnable', async (req, res) => {
+  try {
+    const db = firebase().db;
+    const purchase = await db.collection('erp_purchases').doc(String(req.params.purchaseId)).get();
+    if (!purchase.exists) reject('Original purchase not found.', 404);
+    const p = purchase.data()!;
+    const lines = Array.isArray(p.lines) ? p.lines : [];
+    const ids = [...new Set(lines.map((l: any) => String(l.productId || '')).filter(Boolean))] as string[];
+    const snaps = ids.length ? await db.getAll(...ids.map(id => db.collection('products').doc(id))) : [];
+    const products = new Map(snaps.filter(s => s.exists).map(s => [s.id, s.data()!]));
+    const returned = p.returnedQuantities || {};
+    // Several lines of one purchase can share a SKU; they draw on the same shelf stock.
+    const shelfLeft = new Map<string, number>();
+    const items = lines.map((l: any, lineIndex: number) => {
+      const purchased = Number(l.quantity || 0), alreadyReturned = Number(returned[lineIndex] || 0);
+      const product = products.get(String(l.productId || ''));
+      const shelf = product ? shelfStock(product, l.sku) : { onHand: 0, reserved: 0, available: 0, found: false };
+      const key = `${l.productId}:${l.sku}`;
+      const left = shelfLeft.get(key) ?? shelf.available;
+      const returnable = Math.max(0, Math.min(purchased - alreadyReturned, left));
+      shelfLeft.set(key, left - returnable);
+      return {
+        lineIndex, productId: l.productId, sku: l.sku, name: l.name || l.sku, unitCost: Number(l.unitCost || 0),
+        purchased, alreadyReturned, inStock: shelf.onHand, reserved: shelf.reserved, returnable,
+        blockedReason: !product ? 'Product no longer exists' : purchased - alreadyReturned <= 0 ? 'Already fully returned' : shelf.available <= 0 ? 'No unsold stock left' : ''
+      };
+    });
+    res.json({
+      purchase: { id: purchase.id, supplierId: p.supplierId, supplierName: p.supplierName || '', supplierInvoice: p.supplierInvoice || '', total: Number(p.total || 0), payable: Number(p.payable || 0), returnedAmount: Number(p.returnedAmount || 0) },
+      items
+    });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
 // CREATE PURCHASE RETURN
 reportsRouter.post('/purchases/return', async (req, res) => {
   const schema = z.object({
@@ -820,6 +866,7 @@ reportsRouter.post('/purchases/return', async (req, res) => {
       for (const line of input.lines) {
         const origLine = purchaseLines[line.lineIndex];
         if (!origLine) reject(`Invalid purchase line index ${line.lineIndex}.`, 422);
+        if (String(origLine.productId) !== line.productId || String(origLine.sku) !== line.sku) reject('Returned item does not match the purchase line.', 422);
 
         const alreadyReturned = Number(returnedQuantities[line.lineIndex] || 0);
         const returnableQty = Number(origLine.quantity || 0) - alreadyReturned;
@@ -827,17 +874,11 @@ reportsRouter.post('/purchases/return', async (req, res) => {
           reject(`Return quantity for ${origLine.name || line.sku} exceeds remaining returnable quantity (${returnableQty}).`, 422);
         }
 
+        // Only unsold stock can go back: what is on the shelf now, less units held for open orders.
         const product = productMap.get(line.productId)!;
-        const variant = (product.variants || []).find((v: any) => v.sku === line.sku);
-        const target = variant || product;
-        const currentStock = Number(target.stock ?? target.quantity ?? 0);
-        const reserved = Number(target.reserved || 0);
-
-        if (currentStock < line.quantity) {
-          reject(`Insufficient available stock for ${line.sku} (current: ${currentStock}, returning: ${line.quantity}).`, 422);
-        }
-        if (currentStock - line.quantity < reserved) {
-          reject(`Cannot return stock reserved for customer orders for ${line.sku}.`, 422);
+        const { onHand: currentStock, available } = shelfStock(product, line.sku);
+        if (line.quantity > available) {
+          reject(`Only ${Math.max(0, available)} unsold unit(s) of ${origLine.name || line.sku} are in stock to return.`, 422);
         }
 
         const unitCost = Number(origLine.unitCost || 0);
@@ -1388,82 +1429,50 @@ reportsRouter.get('/reports/item-profit', async (req, res) => {
 // 8. PARTY REPORTS
 // -------------------------------------------------------------------------
 
-// CUSTOMER STATEMENT
+// Party statements query by one equality field only and filter dates in memory, so
+// they work without Firestore composite indexes (equality + createdAt range/orderBy).
+const millis = (v: any): number => v?.toMillis ? v.toMillis() : v?.toDate ? v.toDate().getTime() : typeof v === 'string' ? new Date(v).getTime() || 0 : 0;
+const iso = (ms: number) => ms ? new Date(ms).toISOString() : null;
+
+// CUSTOMER STATEMENT (built from the udhar ledger, the same source as Credit / Udhar)
 reportsRouter.get('/reports/party/customer-statement', async (req, res) => {
   try {
     const db = firebase().db;
     const { start, end } = range(req.query.from, req.query.to);
     const phone = String(req.query.phone || '').trim();
-    if (!phone) reject('Customer phone number required for statement.');
+    const key = String(req.query.customerKey || '').trim() || customerKey(phone, '');
+    if (!key) reject('Customer phone number required for statement.');
 
-    // Opening balance: orders & credit entries prior to start date
-    const [priorOrders, priorLedger] = await Promise.all([
-      db.collection('orders').where('customerPhone', '==', phone).where('createdAt', '<', start).get(),
-      db.collection('erp_customerLedger').where('phone', '==', phone).where('createdAt', '<', start).get()
-    ]);
+    const ledger = await db.collection('erp_customerLedger').where('customerKey', '==', key).get();
+    const startMs = start.getTime(), endMs = end.getTime();
+    const entries = ledger.docs
+      .map(d => ({ id: d.id, data: d.data(), at: millis(d.data().createdAt) }))
+      .filter(e => paise(e.data.creditDelta) !== 0)
+      .sort((a, b) => a.at - b.at || Number(a.data.sequence || 0) - Number(b.data.sequence || 0));
 
-    let openingCreditPaise = 0;
-    for (const d of priorOrders.docs) {
-      const o = d.data();
-      openingCreditPaise += paise(o.creditAmount || (o.paymentMethod === 'credit' ? o.totalAmount : 0));
-    }
-    for (const d of priorLedger.docs) {
-      const l = d.data();
-      if (l.kind === 'payment') openingCreditPaise -= paise(l.amount || -l.creditDelta || 0);
-      if (l.kind === 'credit') openingCreditPaise += paise(l.creditDelta || l.amount || 0);
-      if (l.kind === 'return') openingCreditPaise -= paise(l.amount || -l.creditDelta || 0);
-    }
+    let openingPaise = 0;
+    for (const e of entries) if (e.at < startMs) openingPaise += paise(e.data.creditDelta);
 
-    // Selected period transactions
-    const [periodOrders, periodLedger] = await Promise.all([
-      db.collection('orders').where('customerPhone', '==', phone).where('createdAt', '>=', start).where('createdAt', '<', end).orderBy('createdAt', 'asc').get(),
-      db.collection('erp_customerLedger').where('phone', '==', phone).where('createdAt', '>=', start).where('createdAt', '<', end).orderBy('createdAt', 'asc').get()
-    ]);
-
+    let runningPaise = openingPaise;
     const txs: any[] = [];
-    let runningBalancePaise = openingCreditPaise;
-
-    for (const d of periodOrders.docs) {
-      const o = d.data();
-      const creditGiven = paise(o.creditAmount || (o.paymentMethod === 'credit' ? o.totalAmount : 0));
-      runningBalancePaise += creditGiven;
+    for (const e of entries) {
+      if (e.at < startMs || e.at >= endMs) continue;
+      const delta = paise(e.data.creditDelta);
+      runningPaise += delta;
+      const type = delta > 0 ? (e.data.orderId ? 'Sale / Bill' : 'Credit Given') : e.data.kind === 'return' ? 'Return Adjustment' : 'Payment Received';
       txs.push({
-        id: d.id,
-        date: o.createdAt?.toDate ? o.createdAt.toDate().toISOString() : null,
-        type: 'Sale / Bill',
-        reference: o.invoiceNumber || d.id,
-        totalAmount: rupees(paise(o.totalAmount || 0)),
-        creditDelta: rupees(creditGiven),
-        paymentDelta: 0,
-        runningBalance: rupees(runningBalancePaise)
+        id: e.id,
+        date: iso(e.at),
+        type,
+        reference: e.data.invoiceId || e.data.note || e.data.appliesTo || e.id,
+        totalAmount: delta > 0 ? rupees(delta) : 0,
+        creditDelta: delta > 0 ? rupees(delta) : 0,
+        paymentDelta: delta < 0 ? rupees(-delta) : 0,
+        runningBalance: rupees(runningPaise)
       });
     }
 
-    for (const d of periodLedger.docs) {
-      const l = d.data();
-      const paid = l.kind === 'payment' ? paise(l.amount || -l.creditDelta || 0) : 0;
-      const ret = l.kind === 'return' ? paise(l.amount || -l.creditDelta || 0) : 0;
-      runningBalancePaise -= (paid + ret);
-      txs.push({
-        id: d.id,
-        date: l.createdAt?.toDate ? l.createdAt.toDate().toISOString() : null,
-        type: l.kind === 'payment' ? 'Payment Received' : 'Return Adjustment',
-        reference: l.note || l.appliesTo || d.id,
-        totalAmount: 0,
-        creditDelta: 0,
-        paymentDelta: rupees(paid + ret),
-        runningBalance: rupees(runningBalancePaise)
-      });
-    }
-
-    txs.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-    res.json({
-      customerPhone: phone,
-      openingBalance: rupees(openingCreditPaise),
-      closingBalance: rupees(runningBalancePaise),
-      transactions: txs
-    });
+    res.json({ customerPhone: phone, customerKey: key, openingBalance: rupees(openingPaise), closingBalance: rupees(runningPaise), transactions: txs });
   } catch (e) {
     fail(res, e);
   }
@@ -1477,83 +1486,146 @@ reportsRouter.get('/reports/party/supplier-statement', async (req, res) => {
     const supplierId = String(req.query.supplierId || '').trim();
     if (!supplierId) reject('Supplier selection required.');
 
-    const [priorPurchases, priorPayments, priorReturns] = await Promise.all([
-      db.collection('erp_purchases').where('supplierId', '==', supplierId).where('createdAt', '<', start).get(),
-      db.collection('erp_supplierPayments').where('supplierId', '==', supplierId).where('createdAt', '<', start).get(),
-      db.collection('erp_supplierReturns').where('supplierId', '==', supplierId).where('createdAt', '<', start).get()
+    const bySupplier = (c: string) => db.collection(c).where('supplierId', '==', supplierId).get();
+    const [purchases, payments, returns, creditUsage, accSnap] = await Promise.all([
+      bySupplier('erp_purchases'), bySupplier('erp_supplierPayments'), bySupplier('erp_supplierReturns'), bySupplier('erp_supplierCreditUsage'),
+      db.collection('erp_supplierAccounts').doc(supplierId).get()
     ]);
 
-    let openingPayablePaise = 0;
-    for (const d of priorPurchases.docs) openingPayablePaise += paise(d.data().total || 0);
-    for (const d of priorPayments.docs) openingPayablePaise -= paise(d.data().amount || 0);
-    for (const d of priorReturns.docs) openingPayablePaise -= paise(d.data().payableReduction || 0);
-
-    const [periodPurchases, periodPayments, periodReturns] = await Promise.all([
-      db.collection('erp_purchases').where('supplierId', '==', supplierId).where('createdAt', '>=', start).where('createdAt', '<', end).orderBy('createdAt', 'asc').get(),
-      db.collection('erp_supplierPayments').where('supplierId', '==', supplierId).where('createdAt', '>=', start).where('createdAt', '<', end).orderBy('createdAt', 'asc').get(),
-      db.collection('erp_supplierReturns').where('supplierId', '==', supplierId).where('createdAt', '>=', start).where('createdAt', '<', end).orderBy('createdAt', 'asc').get()
-    ]);
-
-    const txs: any[] = [];
-    let runningPayablePaise = openingPayablePaise;
-
-    for (const d of periodPurchases.docs) {
+    // delta > 0 raises what we owe the supplier, delta < 0 reduces it.
+    const rows: { id: string; at: number; type: string; reference: string; delta: number }[] = [];
+    for (const d of purchases.docs) {
       const p = d.data();
-      const tot = paise(p.total || 0);
-      runningPayablePaise += tot;
-      txs.push({
-        id: d.id,
-        date: p.createdAt?.toDate ? p.createdAt.toDate().toISOString() : null,
-        type: 'Purchase Invoice',
-        reference: p.supplierInvoice || d.id,
-        debit: 0,
-        credit: rupees(tot),
-        runningBalance: rupees(runningPayablePaise)
-      });
+      rows.push({ id: d.id, at: millis(p.createdAt), type: 'Purchase Invoice', reference: p.supplierInvoice || d.id, delta: paise(p.total) });
     }
-
-    for (const d of periodPayments.docs) {
+    for (const d of payments.docs) {
       const p = d.data();
-      const amt = paise(p.amount || 0);
-      runningPayablePaise -= amt;
-      txs.push({
-        id: d.id,
-        date: p.createdAt?.toDate ? p.createdAt.toDate().toISOString() : null,
-        type: 'Payment Made',
-        reference: p.note || p.method || d.id,
-        debit: rupees(amt),
-        credit: 0,
-        runningBalance: rupees(runningPayablePaise)
-      });
+      rows.push({ id: d.id, at: millis(p.createdAt), type: 'Payment Made', reference: p.note || p.method || d.id, delta: -paise(p.amount) });
     }
-
-    for (const d of periodReturns.docs) {
+    for (const d of returns.docs) {
       const r = d.data();
-      const reduced = paise(r.payableReduction || 0);
-      runningPayablePaise -= reduced;
+      rows.push({ id: d.id, at: millis(r.createdAt), type: 'Purchase Return', reference: r.returnNumber || d.id, delta: -paise(r.payableReduction) });
+    }
+    for (const d of creditUsage.docs) {
+      const c = d.data();
+      rows.push({ id: d.id, at: millis(c.createdAt), type: 'Credit Applied', reference: c.purchaseId || d.id, delta: -paise(c.amount) });
+    }
+    rows.sort((a, b) => a.at - b.at);
+
+    const startMs = start.getTime(), endMs = end.getTime();
+    let openingPaise = 0;
+    for (const r of rows) if (r.at < startMs) openingPaise += r.delta;
+
+    let runningPaise = openingPaise;
+    const txs: any[] = [];
+    for (const r of rows) {
+      if (r.at < startMs || r.at >= endMs || r.delta === 0) continue;
+      runningPaise += r.delta;
       txs.push({
-        id: d.id,
-        date: r.createdAt?.toDate ? r.createdAt.toDate().toISOString() : null,
-        type: 'Purchase Return',
-        reference: r.returnNumber || d.id,
-        debit: rupees(reduced),
-        credit: 0,
-        runningBalance: rupees(runningPayablePaise)
+        id: r.id,
+        date: iso(r.at),
+        type: r.type,
+        reference: r.reference,
+        debit: r.delta < 0 ? rupees(-r.delta) : 0,
+        credit: r.delta > 0 ? rupees(r.delta) : 0,
+        runningBalance: rupees(runningPaise)
       });
     }
-
-    txs.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-    // Current available credit
-    const accSnap = await db.collection('erp_supplierAccounts').doc(supplierId).get();
-    const availableCredit = rupees(paise(accSnap.data()?.availableCredit || 0));
 
     res.json({
       supplierId,
-      openingPayable: rupees(openingPayablePaise),
-      closingPayable: rupees(runningPayablePaise),
-      availableCredit,
+      openingPayable: rupees(openingPaise),
+      closingPayable: rupees(runningPaise),
+      availableCredit: rupees(paise(accSnap.data()?.availableCredit || 0)),
       transactions: txs
+    });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
+// CUSTOMER VISITS (date-wise footfall from bills; each non-cancelled bill is one visit)
+reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
+  try {
+    const db = firebase().db;
+    const { start, end, from, to } = range(req.query.from, req.query.to);
+    const channel = String(req.query.channel || '').toLowerCase(); // 'pos', 'website', or ''
+
+    // Earlier bills are read too, so a customer's first-ever visit marks them as new.
+    const orders = await db.collection('orders').where('createdAt', '<', end).get();
+    const startMs = start.getTime();
+    const firstVisit = new Map<string, number>();
+    type Day = { date: string; bills: number; walkInBills: number; salesPaise: number; customers: Set<string>; newCustomers: Set<string> };
+    const days = new Map<string, Day>();
+    type Cust = { key: string; name: string; phone: string; visits: number; spendPaise: number; lastVisit: number; firstVisit: number };
+    const customers = new Map<string, Cust>();
+    const periodBills: { key: string; at: number; data: DocumentData }[] = [];
+
+    for (const doc of orders.docs) {
+      const o = doc.data();
+      if (isCancelledOrder(o)) continue;
+      const isPos = o.createdBy === 'admin-pos' || String(o.channel).toLowerCase() === 'pos' || /^(POS|EX)-/.test(doc.id);
+      if (channel && (isPos ? 'pos' : 'website') !== channel) continue;
+      const at = millis(o.createdAt);
+      const phone = o.customerPhone || o.userPhone || o.shippingAddress?.phone || '';
+      const key = String(o.customerKey || '') || customerKey(phone, o.customerEmail || o.userEmail || '');
+      if (key) firstVisit.set(key, Math.min(firstVisit.get(key) ?? Infinity, at));
+      if (at >= startMs) periodBills.push({ key, at, data: o });
+    }
+
+    for (const { key, at, data: o } of periodBills) {
+      const date = shopDate(new Date(at));
+      const day = days.get(date) || { date, bills: 0, walkInBills: 0, salesPaise: 0, customers: new Set(), newCustomers: new Set() };
+      const total = paise(o.totalAmount ?? o.total ?? 0);
+      day.bills++;
+      day.salesPaise += total;
+      if (!key) day.walkInBills++;
+      else {
+        day.customers.add(key);
+        if (shopDate(new Date(firstVisit.get(key)!)) === date) day.newCustomers.add(key);
+        const c = customers.get(key) || { key, name: '', phone: '', visits: 0, spendPaise: 0, lastVisit: 0, firstVisit: firstVisit.get(key)! };
+        c.visits++;
+        c.spendPaise += total;
+        if (at >= c.lastVisit) {
+          c.lastVisit = at;
+          c.name = o.customerName || o.shippingAddress?.fullName || c.name || 'Customer';
+          c.phone = o.customerPhone || o.userPhone || o.shippingAddress?.phone || c.phone;
+        }
+        customers.set(key, c);
+      }
+      days.set(date, day);
+    }
+
+    const daily = [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).map(d => ({
+      date: d.date,
+      bills: d.bills,
+      uniqueCustomers: d.customers.size,
+      newCustomers: d.newCustomers.size,
+      returningCustomers: d.customers.size - d.newCustomers.size,
+      walkInBills: d.walkInBills,
+      sales: rupees(d.salesPaise),
+      averageBill: d.bills ? rupees(Math.round(d.salesPaise / d.bills)) : 0
+    }));
+    const customerRows = [...customers.values()].sort((a, b) => b.visits - a.visits || b.spendPaise - a.spendPaise).map(c => ({
+      customerKey: c.key, name: c.name, phone: c.phone, visits: c.visits, spend: rupees(c.spendPaise),
+      lastVisit: iso(c.lastVisit), isNew: c.firstVisit >= startMs
+    }));
+    const totalSalesPaise = periodBills.reduce((s, b) => s + paise(b.data.totalAmount ?? b.data.total ?? 0), 0);
+
+    res.json({
+      period: { from, to, channel },
+      summary: {
+        totalVisits: periodBills.length,
+        uniqueCustomers: customers.size,
+        newCustomers: customerRows.filter(c => c.isNew).length,
+        returningCustomers: customerRows.filter(c => !c.isNew).length,
+        walkInBills: periodBills.filter(b => !b.key).length,
+        activeDays: daily.length,
+        averageVisitsPerDay: daily.length ? Math.round((periodBills.length / daily.length) * 10) / 10 : 0,
+        totalSales: rupees(totalSalesPaise)
+      },
+      daily,
+      customers: customerRows
     });
   } catch (e) {
     fail(res, e);

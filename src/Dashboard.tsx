@@ -52,7 +52,7 @@ import { BarcodeBatch, type BatchLabelProduct } from './BarcodeBatch';
 import { BillHistory } from './BillHistory';
 import { AddSupplierDialog, SupplierPaymentDialog, ReceiptDialog } from './Commerce';
 import { CreditForm } from './CreditView';
-import { CreatePurchaseReturnModal } from './reports/transactions/SupplierReturnsReport';
+import { PurchaseReturnDialog } from './reports/transactions/PurchaseReturnDialog';
 import { RecordExpenseModal } from './reports/cash/ExpensesReport';
 import { DailyClosingReport } from './reports/cash/DailyClosingReport';
 
@@ -1516,11 +1516,11 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
 
       {/* 8. SUPPLIER PURCHASE RETURN MODAL */}
       {supplierReturnOpen && (
-        <CreatePurchaseReturnModal
+        <PurchaseReturnDialog
           onClose={() => setSupplierReturnOpen(false)}
-          onSuccess={() => {
+          onSuccess={message => {
             setSupplierReturnOpen(false);
-            setNotice('Supplier purchase return confirmed. Inventory deducted and payable adjusted.');
+            setNotice(message);
             void loadDashboard();
           }}
         />

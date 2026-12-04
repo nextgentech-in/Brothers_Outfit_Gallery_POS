@@ -9,8 +9,8 @@ import { SupplierPayments } from './DailyOperations';
 import { paymentBreakdown, type PaymentPart } from '../shared/payments';
 import { stockValueRows } from '../shared/stockGst';
 import { askCoinReset } from './coinReset';
-import { Fragment, startTransition, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, Check, Eye, FileDown, Gift, IndianRupee, LayoutGrid, List, MessageCircle, PackagePlus, Plus, Printer, RefreshCw, Search, ShoppingBag, Volume2 } from 'lucide-react';
+import { Fragment, lazy, startTransition, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ArrowRight, ArrowRightLeft, Check, Eye, FileDown, Gift, IndianRupee, LayoutGrid, List, MessageCircle, PackagePlus, Plus, Printer, RefreshCw, Search, ShoppingBag, Volume2 } from 'lucide-react';
 import { BarcodeBatch } from './BarcodeBatch';
 import { BarcodeLabel, type LabelProduct } from './BarcodeLabel';
 import { ProductEditor, type ProductEditInput } from './ProductEditor';
@@ -18,6 +18,7 @@ import { ProductFormDialog, type NewProductInput } from './ProductForm';
 import { StockOverview } from './StockOverview';
 import { PurchaseReceive } from './PurchaseReceive';
 import { AddSupplierDialog } from './AddSupplierDialog';
+const PurchaseReturnDialog = lazy(() => import('./reports/transactions/PurchaseReturnDialog').then(m => ({ default: m.PurchaseReturnDialog })));
 import { BarcodePrintModal, type PrintableItem } from './BarcodePrintModal';
 import { ConfirmDialog, PurchaseEditDialog, purchasePrintItems, type EditablePurchase } from './AdminEditDialogs';
 import { CustomerPhoneDialog } from './CustomerPhoneDialog';
@@ -36,8 +37,9 @@ type Product = { id: string; name: string; sku: string; productNumber?: number; 
 type Order = { id: string; status?: string; totalAmount?: number; paymentMethod?: string; createdBy?: string; createdAt?: { _seconds?: number; seconds?: number };
   customerName?: string; shippingAddress?: { fullName?: string }; items?: { name?: string; quantity?: number }[] };
 type Supplier = { id: string; name: string; phone: string; email: string; gstin: string; address?: string };
-type Purchase = { id: string; supplierName: string; supplierInvoice: string; total: number; amountPaid: number; payable: number; lines?: { name?: string; sku?: string; quantity?: number; unitCost?: number; salePrice?: number; mrp?: number; stockValue?: number }[]; createdAt?: { _seconds?: number; seconds?: number } };
+type Purchase = { id: string; supplierId?: string; returnedAmount?: number; supplierName: string; supplierInvoice: string; total: number; amountPaid: number; payable: number; lines?: { name?: string; sku?: string; quantity?: number; unitCost?: number; salePrice?: number; mrp?: number; stockValue?: number }[]; createdAt?: { _seconds?: number; seconds?: number } };
 type PurchaseOrder = { amountPaid?: number; payable?: number; supplierInvoiceDate?: string; id: string; supplierId?: string; supplierName: string; supplierInvoice: string; total: number; status: string; lines?: { name?: string; sku?: string; quantity?: number; unitCost?: number; salePrice?: number; mrp?: number }[]; createdAt?: { _seconds?: number; seconds?: number }; receivedAt?: { _seconds?: number; seconds?: number }; purchaseId?: string };
+type SupplierReturn = { id: string; returnNumber: string; date: string | null; supplierId?: string; supplierName: string; supplierInvoice: string; returnedQuantity: number; totalReturnValue: number; payableReduction: number; excessCredit: number; lines?: { name?: string; sku?: string; quantity?: number; reason?: string }[] };
 type Movement = { id: string; productId?: string; sku?: string; deltaChange?: number; reason?: string; source?: string; stockAfter?: number };
 type Invoice = { rewards?: BillRewards; id: string; orderId: string; total: number; lines: { name?: string; sku?: string; quantity?: number; price?: number; discount?: number; discountPercent?: number; tax?: number; amount?: number; taxPercent?: number }[];
   exchangeCreditUsed?: number; payments?: PaymentPart[]; creditAmount?: number; cashTendered?: number; change?: number; creditDueDate?: string;
@@ -447,6 +449,8 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const [paymentSupplierId, setPaymentSupplierId] = useState('');
   const [showReceiveStock, setShowReceiveStock] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState<Purchase | null>(null);
+  const [returnDialog, setReturnDialog] = useState<{ supplierId?: string; supplierName?: string; purchaseId?: string } | null>(null);
+  const [supplierReturns, setSupplierReturns] = useState<SupplierReturn[]>([]);
   const [orderPayments, setOrderPayments] = useState<Record<string, string>>({});
   const [orderMethods, setOrderMethods] = useState<Record<string, 'cash' | 'upi' | 'card'>>({});
   const [receiveBusy, setReceiveBusy] = useState<string | null>(null);
@@ -585,6 +589,10 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
           for (const item of balData.items || []) map[item.id] = item.balance;
           setSupplierBalances(map);
         } catch { /* ignore */ }
+        try {
+          const returns = await get<{ items: SupplierReturn[] }>(`purchases/returns?from=2000-01-01&to=${shopDate()}`);
+          setSupplierReturns(returns.items || []);
+        } catch { /* Returns history is optional on this page. */ }
       }
     } catch (error) {
       if (background) return;
@@ -1067,6 +1075,9 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
             <button type="button" className="button secondary" onClick={() => setShowReceiveStock(v => !v)}>
               <PackagePlus size={16} /> {showReceiveStock ? 'Hide Stock Form' : 'Receive Stock'}
             </button>
+            {canManage && <button type="button" className="button secondary" onClick={() => setReturnDialog({})}>
+              <ArrowRightLeft size={16} /> Return to Supplier
+            </button>}
             <button type="button" className="button secondary" onClick={() => void load()} disabled={loading} title="Refresh">
               <RefreshCw size={16} className={loading ? 'spinning' : ''} />
             </button>
@@ -1124,9 +1135,15 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
                       </strong>
                     </td>
                     <td>
-                      <span className="pill" style={{ background: '#24694022', color: '#246940' }}>
-                        Received
-                      </span>
+                      {p.returnedAmount ? (
+                        <span className="pill" style={{ background: '#b6514522', color: '#b65145' }} title={`${money(p.returnedAmount)} returned to supplier`}>
+                          Returned {money(p.returnedAmount)}
+                        </span>
+                      ) : (
+                        <span className="pill" style={{ background: '#24694022', color: '#246940' }}>
+                          Received
+                        </span>
+                      )}
                     </td>
                     <td>
                       {p.lines?.length ? (
@@ -1135,6 +1152,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
                             <Eye size={13} /> {p.lines.length} items
                           </button>
                           {canManage && <button type="button" className="button secondary" style={{ minHeight: 30, padding: '4px 10px', fontSize: 11 }} onClick={() => setEditPurchase({ kind: 'purchase', record: p })}>Edit</button>}
+                          {canManage && <button type="button" className="button secondary" style={{ minHeight: 30, padding: '4px 10px', fontSize: 11 }} onClick={() => setReturnDialog({ purchaseId: p.id })}><ArrowRightLeft size={13} /> Return</button>}
                           <button type="button" className="button secondary" style={{ minHeight: 30, padding: '4px 10px', fontSize: 11 }} onClick={() => printPurchase(`Print barcodes · ${p.supplierInvoice}`, p.lines)}><Printer size={13} /> Barcodes</button>
                         </div>
                       ) : (
@@ -1197,6 +1215,14 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
                         >
                           <IndianRupee size={13} /> Pay
                         </button>
+                        {canManage && <button
+                          type="button"
+                          className="button secondary"
+                          style={{ minHeight: 32, padding: '4px 12px', fontSize: 12, marginLeft: 6 }}
+                          onClick={() => setReturnDialog({ supplierId: s.id, supplierName: s.name })}
+                        >
+                          <ArrowRightLeft size={13} /> Return
+                        </button>}
                       </td>
                     </tr>
                   );
@@ -1208,6 +1234,70 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
             </table>
           </div>
         </div>
+
+        {/* Supplier Returns history */}
+        <div className="glass table-panel">
+          <div className="commerce-toolbar">
+            <div>
+              <h2>Supplier Returns ({supplierReturns.length})</h2>
+              <span className="microcopy" style={{ margin: 0 }}>Unsold stock sent back to suppliers. Each return lowers stock and the supplier's payable, or adds supplier credit.</span>
+            </div>
+            {canManage && <button type="button" className="button secondary" onClick={() => setReturnDialog({})}>
+              <ArrowRightLeft size={15} /> Return to Supplier
+            </button>}
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Return #</th>
+                  <th>Date</th>
+                  <th>Supplier</th>
+                  <th>Supplier Invoice</th>
+                  <th>Items</th>
+                  <th>Units</th>
+                  <th>Return Value</th>
+                  <th>Payable Reduced</th>
+                  <th>Supplier Credit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {supplierReturns.map(r => (
+                  <tr key={r.id}>
+                    <td><strong>{r.returnNumber}</strong></td>
+                    <td>{r.date ? new Date(r.date).toLocaleDateString('en-IN') : '—'}</td>
+                    <td>{r.supplierName}</td>
+                    <td>{r.supplierInvoice}</td>
+                    <td><small>{(r.lines || []).map(l => `${l.name || l.sku} × ${l.quantity}`).join(', ') || '—'}</small></td>
+                    <td>{r.returnedQuantity}</td>
+                    <td><strong>{money(r.totalReturnValue)}</strong></td>
+                    <td>{money(r.payableReduction)}</td>
+                    <td>{r.excessCredit ? money(r.excessCredit) : '—'}</td>
+                  </tr>
+                ))}
+                {!supplierReturns.length && (
+                  <tr><td colSpan={9} style={{ textAlign: 'center', padding: 24, color: 'var(--muted)' }}>No supplier returns yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {returnDialog && (
+          <Suspense fallback={null}>
+            <PurchaseReturnDialog
+              {...returnDialog}
+              onClose={() => setReturnDialog(null)}
+              onSuccess={message => {
+                setReturnDialog(null);
+                setNotice(message);
+                sessionData.delete('products');
+                sessionData.delete('purchases');
+                void load();
+              }}
+            />
+          </Suspense>
+        )}
       </>
     )}
     {tab === 'reports' && <><div className="stats-grid">{[{ label: 'Website sales', value: orders.filter(o => o.createdBy !== 'admin-pos' && o.status !== 'Cancelled').reduce((sum, o) => sum + Number(o.totalAmount || 0), 0) },
