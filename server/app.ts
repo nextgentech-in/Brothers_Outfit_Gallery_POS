@@ -36,6 +36,9 @@ export function createApp(options: AppOptions = {}) {
   const csrfName = config.production ? '__Host-bo_csrf' : 'bo_csrf';
   const deviceName = config.production ? '__Host-bo_device' : 'bo_device';
   const cookieOptions = { httpOnly: true, secure: config.production, sameSite: 'strict' as const, path: '/' };
+  // Device trust is lifetime on the server. Browsers cap cookies at about 400
+  // days, so the device cookie is renewed at every sign-in to never lapse.
+  const deviceCookieMs = 400 * 86_400_000;
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxyHops);
   app.use(helmet({ contentSecurityPolicy: config.production ? { directives: {
@@ -138,7 +141,7 @@ export function createApp(options: AppOptions = {}) {
     if (!input.success) { res.status(400).json({ error: 'Invalid device invitation.' }); return; }
     try {
       const token = await devices.enroll(input.data.token, input.data.label);
-      res.cookie(deviceName, token, { ...cookieOptions, maxAge: 90 * 86_400_000 }).json({ success: true });
+      res.cookie(deviceName, token, { ...cookieOptions, maxAge: deviceCookieMs }).json({ success: true });
     } catch (error) {
       const message = (error as Error).message;
       res.status(message.includes('expired') || message.includes('used') ? 409 : 503)
@@ -160,6 +163,7 @@ export function createApp(options: AppOptions = {}) {
         }
       }
       const cookie = await auth.login(input.data.pin, req.ip, grantId);
+      if (config.production) res.cookie(deviceName, cookieValue(req, deviceName), { ...cookieOptions, maxAge: deviceCookieMs });
       res.cookie(sessionName, cookie, { ...cookieOptions, maxAge: config.sessionMs }).json({ success: true });
     } catch (error) {
       // Do not log the submitted PIN or reveal the configured PIN.

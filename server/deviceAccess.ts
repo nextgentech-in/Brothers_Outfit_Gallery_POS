@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { config } from './config.js';
 import { firebase } from './firebase.js';
 
-export type DeviceGrant = { id: string; label: string; createdAt: number; expiresAt: number; lastUsedAt: number | null };
+// expiresAt is null for lifetime grants: a trusted device stays trusted until revoked.
+export type DeviceGrant = { id: string; label: string; createdAt: number; expiresAt: number | null; lastUsedAt: number | null };
 export interface DeviceAccess {
   createInvite(): Promise<{ url: string; expiresAt: number }>;
   enroll(token: string, label: string): Promise<string>;
@@ -17,7 +18,11 @@ const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const tokenPattern = /^[a-f0-9]{64}$/;
 const grantPattern = /^device_grant_[a-f0-9]{64}$/;
 const inviteMinutes = 10;
-const deviceDays = 90;
+// A grant is live until revoked. Grants made before lifetime trust carry an
+// expiresAt; they stay valid until that date and become lifetime on next use.
+type GrantData = { kind?: unknown; revokedAt?: unknown; expiresAt?: unknown } | undefined;
+const grantLive = (data: GrantData) => data?.kind === 'device_grant' && data.revokedAt == null &&
+  (data.expiresAt == null || Number(data.expiresAt) > Date.now());
 
 export const deviceAccess: DeviceAccess = {
   async createInvite() {
@@ -45,7 +50,7 @@ export const deviceAccess: DeviceAccess = {
           Number(data.expiresAt || 0) <= now) throw new Error('This device invitation has expired or was already used.');
       tx.update(inviteRef, { consumedAt: now });
       tx.create(grantRef, { kind: 'device_grant', label: name, createdAt: now,
-        expiresAt: now + deviceDays * 86_400_000, lastUsedAt: now, revokedAt: null });
+        expiresAt: null, lastUsedAt: now, revokedAt: null });
     });
     return deviceToken;
   },
@@ -55,9 +60,9 @@ export const deviceAccess: DeviceAccess = {
     const ref = collection().doc(id);
     const snapshot = await ref.get();
     const data = snapshot.data();
-    if (!snapshot.exists || data?.kind !== 'device_grant' || data.revokedAt != null ||
-        Number(data.expiresAt || 0) <= Date.now()) return null;
-    if (touch && Date.now() - Number(data.lastUsedAt || 0) > 60 * 60_000)
+    if (!snapshot.exists || !grantLive(data)) return null;
+    if (data?.expiresAt != null) await ref.update({ expiresAt: null, lastUsedAt: Date.now() });
+    else if (touch && Date.now() - Number(data?.lastUsedAt || 0) > 60 * 60_000)
       await ref.update({ lastUsedAt: Date.now() });
     return id;
   },
@@ -65,15 +70,13 @@ export const deviceAccess: DeviceAccess = {
     if (!grantPattern.test(id)) return false;
     const snapshot = await collection().doc(id).get();
     const data = snapshot.data();
-    return Boolean(snapshot.exists && data?.kind === 'device_grant' && data.revokedAt == null &&
-      Number(data.expiresAt || 0) > Date.now());
+    return Boolean(snapshot.exists && grantLive(data));
   },
   async list() {
     const snapshot = await collection().orderBy('__name__').startAt('device_grant_').endAt('device_grant_\uf8ff').limit(100).get();
-    return snapshot.docs.filter(doc => doc.data().kind === 'device_grant' && doc.data().revokedAt == null &&
-      Number(doc.data().expiresAt || 0) > Date.now()).map(doc => ({ id: doc.id,
+    return snapshot.docs.filter(doc => grantLive(doc.data())).map(doc => ({ id: doc.id,
       label: String(doc.data().label || 'My device'), createdAt: Number(doc.data().createdAt || 0),
-      expiresAt: Number(doc.data().expiresAt || 0), lastUsedAt: Number(doc.data().lastUsedAt || 0) || null }));
+      expiresAt: doc.data().expiresAt == null ? null : Number(doc.data().expiresAt), lastUsedAt: Number(doc.data().lastUsedAt || 0) || null }));
   },
   async revoke(id) {
     if (!grantPattern.test(id)) throw new Error('Invalid device grant.');

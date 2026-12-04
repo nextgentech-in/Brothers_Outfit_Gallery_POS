@@ -243,7 +243,7 @@ function Workspace({ dark, toggleTheme }: { dark: boolean; toggleTheme: () => vo
     /></Suspense>}
   </div>;
 }
-type DeviceInfo = { id: string; label: string; createdAt: number; expiresAt: number; lastUsedAt: number | null };
+type DeviceInfo = { id: string; label: string; createdAt: number; expiresAt: number | null; lastUsedAt: number | null };
 function TrustedDevices() {
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [invite, setInvite] = useState<{ url: string; expiresAt: number } | null>(null);
@@ -271,7 +271,7 @@ function TrustedDevices() {
     {error && <div className="error-banner" role="alert">{error}</div>}
     <section className="glass device-panel"><h2>Pair a new device</h2><p>Open the invitation link on the phone or computer you want to use. It works once and expires after 10 minutes.</p>{local ? <button className="button primary" disabled={busy} onClick={() => void createInvite()}>Create one-time link</button> : <div className="notice"><LockKeyhole size={18} />Create invitations from the local shop preview at localhost:4310.</div>}
     {invite && <div className="device-invite"><strong>Open this link on the new device before {new Date(invite.expiresAt).toLocaleTimeString('en-IN')}:</strong><a href={invite.url} target="_blank" rel="noreferrer">{invite.url}</a><button className="button secondary" onClick={() => void navigator.clipboard.writeText(invite.url)}>Copy link</button><small>Keep this link private. It grants one device access to the PIN screen.</small></div>}</section>
-    <section className="glass device-panel"><h2>Active trusted devices</h2>{devices.length ? devices.map(device => <div className="device-row" key={device.id}><div><strong>{device.label}</strong><small>Trusted {new Date(device.createdAt).toLocaleDateString('en-IN')} · Expires {new Date(device.expiresAt).toLocaleDateString('en-IN')}</small></div><button className="button secondary" disabled={busy} onClick={() => void revoke(device.id)}>Revoke</button></div>) : <p>No active trusted devices yet.</p>}</section></>;
+    <section className="glass device-panel"><h2>Active trusted devices</h2>{devices.length ? devices.map(device => <div className="device-row" key={device.id}><div><strong>{device.label}</strong><small>Trusted {new Date(device.createdAt).toLocaleDateString('en-IN')} · {device.expiresAt == null ? 'Trusted until revoked' : `Expires ${new Date(device.expiresAt).toLocaleDateString('en-IN')}`}</small></div><button className="button secondary" disabled={busy} onClick={() => void revoke(device.id)}>Revoke</button></div>) : <p>No active trusted devices yet.</p>}</section></>;
 }
 function PageTitle({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) {
   return <div className="page-title"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div></div>;
