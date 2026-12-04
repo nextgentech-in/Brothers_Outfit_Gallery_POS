@@ -1555,11 +1555,12 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
     const orders = await db.collection('orders').where('createdAt', '<', end).get();
     const startMs = start.getTime();
     const firstVisit = new Map<string, number>();
-    type Day = { date: string; bills: number; walkInBills: number; salesPaise: number; customers: Set<string>; newCustomers: Set<string> };
+    type Day = { date: string; bills: number; walkInBills: number; salesPaise: number; customers: Set<string>; newCustomers: Set<string>;
+      people: Map<string, { name: string; phone: string; bills: number; isNew: boolean }> };
     const days = new Map<string, Day>();
     type Cust = { key: string; name: string; phone: string; visits: number; spendPaise: number; lastVisit: number; firstVisit: number };
     const customers = new Map<string, Cust>();
-    const periodBills: { key: string; at: number; data: DocumentData }[] = [];
+    const periodBills: { id: string; key: string; at: number; data: DocumentData; isPos: boolean }[] = [];
 
     for (const doc of orders.docs) {
       const o = doc.data();
@@ -1570,19 +1571,32 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
       const phone = o.customerPhone || o.userPhone || o.shippingAddress?.phone || '';
       const key = String(o.customerKey || '') || customerKey(phone, o.customerEmail || o.userEmail || '');
       if (key) firstVisit.set(key, Math.min(firstVisit.get(key) ?? Infinity, at));
-      if (at >= startMs) periodBills.push({ key, at, data: o });
+      if (at >= startMs) periodBills.push({ id: doc.id, key, at, data: o, isPos });
     }
+    periodBills.sort((a, b) => a.at - b.at);
+    const visits: any[] = [];
 
-    for (const { key, at, data: o } of periodBills) {
+    for (const { id, key, at, data: o, isPos } of periodBills) {
       const date = shopDate(new Date(at));
-      const day = days.get(date) || { date, bills: 0, walkInBills: 0, salesPaise: 0, customers: new Set(), newCustomers: new Set() };
+      const day = days.get(date) || { date, bills: 0, walkInBills: 0, salesPaise: 0, customers: new Set(), newCustomers: new Set(), people: new Map() };
       const total = paise(o.totalAmount ?? o.total ?? 0);
+      const name = String(o.customerName || o.shippingAddress?.fullName || '').trim();
+      const phone = String(o.customerPhone || o.userPhone || o.shippingAddress?.phone || '');
+      const isNew = Boolean(key) && shopDate(new Date(firstVisit.get(key)!)) === date;
+      visits.push({ id, invoiceId: o.invoiceId || o.invoiceNumber || id, date: iso(at), customerName: name || (key ? 'Customer' : 'Walk-in'), phone,
+        type: !key ? 'Walk-in' : isNew ? 'New' : 'Returning', channel: isPos ? 'POS' : 'Website', amount: rupees(total) });
+      if (key) {
+        const person = day.people.get(key) || { name: name || 'Customer', phone, bills: 0, isNew };
+        person.bills++;
+        if (name) person.name = name;
+        day.people.set(key, person);
+      }
       day.bills++;
       day.salesPaise += total;
       if (!key) day.walkInBills++;
       else {
         day.customers.add(key);
-        if (shopDate(new Date(firstVisit.get(key)!)) === date) day.newCustomers.add(key);
+        if (isNew) day.newCustomers.add(key);
         const c = customers.get(key) || { key, name: '', phone: '', visits: 0, spendPaise: 0, lastVisit: 0, firstVisit: firstVisit.get(key)! };
         c.visits++;
         c.spendPaise += total;
@@ -1604,7 +1618,8 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
       returningCustomers: d.customers.size - d.newCustomers.size,
       walkInBills: d.walkInBills,
       sales: rupees(d.salesPaise),
-      averageBill: d.bills ? rupees(Math.round(d.salesPaise / d.bills)) : 0
+      averageBill: d.bills ? rupees(Math.round(d.salesPaise / d.bills)) : 0,
+      customerList: [...d.people.values()].sort((a, b) => a.name.localeCompare(b.name))
     }));
     const customerRows = [...customers.values()].sort((a, b) => b.visits - a.visits || b.spendPaise - a.spendPaise).map(c => ({
       customerKey: c.key, name: c.name, phone: c.phone, visits: c.visits, spend: rupees(c.spendPaise),
@@ -1625,7 +1640,8 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
         totalSales: rupees(totalSalesPaise)
       },
       daily,
-      customers: customerRows
+      customers: customerRows,
+      visits: visits.reverse()
     });
   } catch (e) {
     fail(res, e);

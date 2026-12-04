@@ -69,3 +69,28 @@ test('only unsold, unreserved stock from a receipt can be returned to the suppli
   assert.equal(after.body.items[0].returnable, 0);
   assert.equal(after.body.items[0].blockedReason, 'No unsold stock left');
 });
+
+test('customer visits lists who visited each day, new vs returning, and every bill', async () => {
+  const ts = (iso: string) => { const d = new Date(iso); return { toDate: () => d, toMillis: () => d.getTime() }; };
+  records.set('orders/OLD-1', { customerName: 'Ravi', customerPhone: '9876500001', totalAmount: 100, createdAt: ts('2026-10-20T10:00:00+05:30') });
+  records.set('orders/POS-A', { customerName: 'Ravi', customerPhone: '9876500001', totalAmount: 500, createdBy: 'admin-pos', invoiceId: 'BOG-1', createdAt: ts('2026-11-02T11:00:00+05:30') });
+  records.set('orders/POS-B', { customerName: 'Meera', customerPhone: '9876500002', totalAmount: 300, createdBy: 'admin-pos', createdAt: ts('2026-11-02T12:00:00+05:30') });
+  records.set('orders/POS-C', { customerName: 'Meera', customerPhone: '9876500002', totalAmount: 200, createdBy: 'admin-pos', createdAt: ts('2026-11-02T17:00:00+05:30') });
+  records.set('orders/POS-D', { totalAmount: 150, createdBy: 'admin-pos', createdAt: ts('2026-11-03T10:00:00+05:30') });
+  records.set('orders/POS-X', { customerName: 'Gone', customerPhone: '9876500003', totalAmount: 900, status: 'Cancelled', createdAt: ts('2026-11-02T13:00:00+05:30') });
+
+  const r = await get('/reports/party/customer-visits?from=2026-11-01&to=2026-11-03');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.summary.totalVisits, 4);
+  assert.equal(r.body.summary.uniqueCustomers, 2);
+  assert.equal(r.body.summary.newCustomers, 1);
+  assert.equal(r.body.summary.walkInBills, 1);
+
+  const nov2 = r.body.daily.find((d: any) => d.date === '2026-11-02');
+  assert.deepEqual(nov2.customerList.map((c: any) => [c.name, c.bills, c.isNew]), [['Meera', 2, true], ['Ravi', 1, false]]);
+  assert.deepEqual(r.body.daily.find((d: any) => d.date === '2026-11-03').customerList, []);
+
+  assert.deepEqual(r.body.visits.map((v: any) => [v.customerName, v.type]),
+    [['Walk-in', 'Walk-in'], ['Meera', 'New'], ['Meera', 'New'], ['Ravi', 'Returning']]);
+  assert.equal(r.body.visits.at(-1).invoiceId, 'BOG-1');
+});

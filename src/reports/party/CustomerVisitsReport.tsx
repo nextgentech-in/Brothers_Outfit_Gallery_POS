@@ -4,20 +4,27 @@ import { ReportHeader } from '../shared/ReportHeader';
 import { ReportFilters, type FilterState, computeDatePreset } from '../shared/ReportFilters';
 import { SummaryCards, type MetricCardItem } from '../shared/SummaryCards';
 import { DataTable, type ColumnDef } from '../shared/DataTable';
-import { downloadCsv, formatINR, formatDateINR } from '../shared/exportUtils';
+import { downloadCsv, formatINR, formatDateINR, formatDateTimeINR } from '../shared/exportUtils';
 
-type DailyRow = { date: string; bills: number; uniqueCustomers: number; newCustomers: number; returningCustomers: number; walkInBills: number; sales: number; averageBill: number };
+type View = 'daily' | 'visits' | 'customers';
+const dayNames = (r: DailyRow) => r.customerList.map(c => `${c.name}${c.bills > 1 ? ` ×${c.bills}` : ''}${c.isNew ? ' (new)' : ''}`).join(', ');
+
+type DayCustomer = { name: string; phone: string; bills: number; isNew: boolean };
+type DailyRow = { date: string; bills: number; uniqueCustomers: number; newCustomers: number; returningCustomers: number; walkInBills: number; sales: number; averageBill: number; customerList: DayCustomer[] };
+type VisitRow = { id: string; invoiceId: string; date: string | null; customerName: string; phone: string; type: 'New' | 'Returning' | 'Walk-in'; channel: string; amount: number };
 type CustomerRow = { customerKey: string; name: string; phone: string; visits: number; spend: number; lastVisit: string | null; isNew: boolean };
 type VisitsData = {
   summary: { totalVisits: number; uniqueCustomers: number; newCustomers: number; returningCustomers: number; walkInBills: number; activeDays: number; averageVisitsPerDay: number; totalSales: number };
   daily: DailyRow[];
   customers: CustomerRow[];
+  visits: VisitRow[];
 };
 
 const EMPTY: VisitsData = {
   summary: { totalVisits: 0, uniqueCustomers: 0, newCustomers: 0, returningCustomers: 0, walkInBills: 0, activeDays: 0, averageVisitsPerDay: 0, totalSales: 0 },
   daily: [],
-  customers: []
+  customers: [],
+  visits: []
 };
 
 export function CustomerVisitsReport() {
@@ -26,7 +33,7 @@ export function CustomerVisitsReport() {
     return { preset: 'thisMonth', fromDate: range.fromDate, toDate: range.toDate, searchQuery: '' };
   });
   const [channel, setChannel] = useState('');
-  const [view, setView] = useState<'daily' | 'customers'>('daily');
+  const [view, setView] = useState<View>('daily');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [data, setData] = useState<VisitsData>(EMPTY);
@@ -37,7 +44,8 @@ export function CustomerVisitsReport() {
     setError('');
     try {
       const q = new URLSearchParams({ from: filters.fromDate, to: filters.toDate, channel });
-      setData(await readAdmin<VisitsData>(`reports/party/customer-visits?${q.toString()}`));
+      const res = await readAdmin<VisitsData>(`reports/party/customer-visits?${q.toString()}`);
+      setData({ ...EMPTY, ...res, daily: (res.daily || []).map(d => ({ ...d, customerList: d.customerList || [] })) });
       setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
     } catch (err) {
       setError((err as Error).message);
@@ -51,8 +59,12 @@ export function CustomerVisitsReport() {
   const handleExportCsv = () => {
     if (view === 'daily') {
       downloadCsv(`Customer_Visits_Daily_${filters.fromDate}_to_${filters.toDate}`,
-        ['Date', 'Bills (Visits)', 'Unique Customers', 'New Customers', 'Returning Customers', 'Walk-in Bills', 'Sales', 'Average Bill'],
-        data.daily.map(r => [r.date, r.bills, r.uniqueCustomers, r.newCustomers, r.returningCustomers, r.walkInBills, r.sales, r.averageBill]));
+        ['Date', 'Bills (Visits)', 'Unique Customers', 'New Customers', 'Returning Customers', 'Walk-in Bills', 'Sales', 'Average Bill', 'Customers'],
+        data.daily.map(r => [r.date, r.bills, r.uniqueCustomers, r.newCustomers, r.returningCustomers, r.walkInBills, r.sales, r.averageBill, dayNames(r)]));
+    } else if (view === 'visits') {
+      downloadCsv(`Customer_Visits_Log_${filters.fromDate}_to_${filters.toDate}`,
+        ['Date & Time', 'Customer', 'Phone', 'Type', 'Bill #', 'Channel', 'Amount'],
+        data.visits.map(r => [formatDateTimeINR(r.date), r.customerName, r.phone, r.type, r.invoiceId, r.channel, r.amount]));
     } else {
       downloadCsv(`Customer_Visits_Customers_${filters.fromDate}_to_${filters.toDate}`,
         ['Customer', 'Phone', 'Visits', 'Spend', 'Last Visit', 'New / Returning'],
@@ -76,9 +88,31 @@ export function CustomerVisitsReport() {
     { key: 'uniqueCustomers', header: 'Unique Customers', align: 'right', sortable: true },
     { key: 'newCustomers', header: 'New', align: 'right', sortable: true, render: r => r.newCustomers ? <span className="badge badge-green">{r.newCustomers}</span> : '—' },
     { key: 'returningCustomers', header: 'Returning', align: 'right', sortable: true },
+    {
+      key: 'customerList', header: 'Customers who visited',
+      render: r => r.customerList.length ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: 420 }}>
+          {r.customerList.map(c => (
+            <span key={`${c.name}-${c.phone}`} className={`badge ${c.isNew ? 'badge-green' : 'badge-gray'}`} title={`${c.phone || 'No phone'} · ${c.bills} bill(s)${c.isNew ? ' · first visit' : ''}`}>
+              {c.name}{c.bills > 1 ? ` ×${c.bills}` : ''}
+            </span>
+          ))}
+        </div>
+      ) : <span style={{ color: '#788398' }}>Walk-ins only</span>
+    },
     { key: 'walkInBills', header: 'Walk-in Bills', align: 'right', sortable: true },
     { key: 'sales', header: 'Sales (₹)', align: 'right', sortable: true, render: r => formatINR(r.sales) },
     { key: 'averageBill', header: 'Avg Bill (₹)', align: 'right', sortable: true, render: r => formatINR(r.averageBill) }
+  ], []);
+
+  const visitColumns: ColumnDef<VisitRow>[] = useMemo(() => [
+    { key: 'date', header: 'Date & Time', sortable: true, render: r => formatDateTimeINR(r.date) },
+    { key: 'customerName', header: 'Customer', sortable: true, render: r => <strong>{r.customerName}</strong> },
+    { key: 'phone', header: 'Phone', render: r => r.phone || '—' },
+    { key: 'type', header: 'Type', render: r => <span className={`badge ${r.type === 'New' ? 'badge-green' : r.type === 'Walk-in' ? 'badge-amber' : 'badge-gray'}`}>{r.type}</span> },
+    { key: 'invoiceId', header: 'Bill #' },
+    { key: 'channel', header: 'Channel' },
+    { key: 'amount', header: 'Amount (₹)', align: 'right', sortable: true, render: r => formatINR(r.amount) }
   ], []);
 
   const customerColumns: ColumnDef<CustomerRow>[] = useMemo(() => [
@@ -114,9 +148,10 @@ export function CustomerVisitsReport() {
         </label>
         <label style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
           <span>View:</span>
-          <select value={view} onChange={e => setView(e.target.value as 'daily' | 'customers')} style={selectStyle}>
-            <option value="daily">Date-wise</option>
-            <option value="customers">Customer-wise</option>
+          <select value={view} onChange={e => setView(e.target.value as View)} style={selectStyle}>
+            <option value="daily">Date-wise (with customer names)</option>
+            <option value="visits">Visit log (every bill)</option>
+            <option value="customers">Customer-wise totals</option>
           </select>
         </label>
       </div>
@@ -127,9 +162,9 @@ export function CustomerVisitsReport() {
 
       <SummaryCards cards={summaryCards} />
 
-      {view === 'daily'
-        ? <DataTable columns={dailyColumns} data={data.daily} keyField="date" loading={loading} emptyMessage="No customer visits in the selected period." />
-        : <DataTable columns={customerColumns} data={data.customers} keyField="customerKey" loading={loading} emptyMessage="No identified customers visited in the selected period." />}
+      {view === 'daily' && <DataTable columns={dailyColumns} data={data.daily} keyField="date" loading={loading} emptyMessage="No customer visits in the selected period." />}
+      {view === 'visits' && <DataTable columns={visitColumns} data={data.visits} keyField="id" loading={loading} emptyMessage="No customer visits in the selected period." />}
+      {view === 'customers' && <DataTable columns={customerColumns} data={data.customers} keyField="customerKey" loading={loading} emptyMessage="No identified customers visited in the selected period." />}
     </>
   );
 }
