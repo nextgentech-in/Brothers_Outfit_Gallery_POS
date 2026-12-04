@@ -7,7 +7,7 @@ import { DataTable, type ColumnDef } from '../shared/DataTable';
 import { downloadCsv, formatINR, formatDateINR, formatDateTimeINR } from '../shared/exportUtils';
 
 type View = 'daily' | 'visits' | 'customers';
-const dayNames = (r: DailyRow) => r.customerList.map(c => `${c.name}${c.bills > 1 ? ` ×${c.bills}` : ''}${c.isNew ? ' (new)' : ''}`).join(', ');
+const dayNames = (r: DailyRow) => r.customerList.map(c => `${c.name}${c.phone ? ` (${c.phone})` : ''}${c.bills > 1 ? ` ×${c.bills}` : ''}${c.isNew ? ' [new]' : ''}`).join('; ');
 
 type DayCustomer = { name: string; phone: string; bills: number; isNew: boolean };
 type DailyRow = { date: string; bills: number; uniqueCustomers: number; newCustomers: number; returningCustomers: number; walkInBills: number; sales: number; averageBill: number; customerList: DayCustomer[] };
@@ -59,7 +59,7 @@ export function CustomerVisitsReport() {
   const handleExportCsv = () => {
     if (view === 'daily') {
       downloadCsv(`Customer_Visits_Daily_${filters.fromDate}_to_${filters.toDate}`,
-        ['Date', 'Bills (Visits)', 'Unique Customers', 'New Customers', 'Returning Customers', 'Walk-in Bills', 'Sales', 'Average Bill', 'Customers'],
+        ['Date', 'Bills (Visits)', 'Unique Customers', 'New Customers', 'Returning Customers', 'Walk-in Bills', 'Sales', 'Average Bill', 'Customers (phone)'],
         data.daily.map(r => [r.date, r.bills, r.uniqueCustomers, r.newCustomers, r.returningCustomers, r.walkInBills, r.sales, r.averageBill, dayNames(r)]));
     } else if (view === 'visits') {
       downloadCsv(`Customer_Visits_Log_${filters.fromDate}_to_${filters.toDate}`,
@@ -91,11 +91,14 @@ export function CustomerVisitsReport() {
     {
       key: 'customerList', header: 'Customers who visited',
       render: r => r.customerList.length ? (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: 420 }}>
-          {r.customerList.map(c => (
-            <span key={`${c.name}-${c.phone}`} className={`badge ${c.isNew ? 'badge-green' : 'badge-gray'}`} title={`${c.phone || 'No phone'} · ${c.bills} bill(s)${c.isNew ? ' · first visit' : ''}`}>
-              {c.name}{c.bills > 1 ? ` ×${c.bills}` : ''}
-            </span>
+        <div style={{ display: 'grid', gap: 4, minWidth: 260 }}>
+          {r.customerList.map((c, i) => (
+            <div key={`${c.phone}-${i}`} style={{ display: 'flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' }}>
+              <strong>{c.name}</strong>
+              {c.phone ? <a href={`tel:${c.phone}`} style={{ color: '#475569', fontVariantNumeric: 'tabular-nums' }}>{c.phone}</a> : <span style={{ color: '#94A3B8' }}>No phone</span>}
+              {c.bills > 1 && <span style={{ color: '#788398', fontSize: 12 }}>×{c.bills} bills</span>}
+              {c.isNew && <span className="badge badge-green">New</span>}
+            </div>
           ))}
         </div>
       ) : <span style={{ color: '#788398' }}>Walk-ins only</span>
