@@ -93,4 +93,11 @@ test('customer visits lists who visited each day, new vs returning, and every bi
   assert.deepEqual(r.body.visits.map((v: any) => [v.customerName, v.type]),
     [['Walk-in', 'Walk-in'], ['Meera', 'New'], ['Meera', 'New'], ['Ravi', 'Returning']]);
   assert.equal(r.body.visits.at(-1).invoiceId, 'BOG-1');
+
+  // Only Meera is first-time; her first bill is POS-B on 2 Nov and she came back once.
+  assert.equal(r.body.newCustomersDaily.length, 1);
+  const firstTime = r.body.newCustomersDaily[0];
+  assert.equal(firstTime.date, '2026-11-02');
+  assert.deepEqual(firstTime.customers.map((c: any) => [c.name, c.phone, c.firstBillId, c.firstBillAmount, c.visitsInPeriod]),
+    [['Meera', '9876500002', 'POS-B', 300, 2]]);
 });

@@ -1558,7 +1558,8 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
     type Day = { date: string; bills: number; walkInBills: number; salesPaise: number; customers: Set<string>; newCustomers: Set<string>;
       people: Map<string, { name: string; phone: string; bills: number; isNew: boolean }> };
     const days = new Map<string, Day>();
-    type Cust = { key: string; name: string; phone: string; visits: number; spendPaise: number; lastVisit: number; firstVisit: number };
+    type Cust = { key: string; name: string; phone: string; visits: number; spendPaise: number; lastVisit: number; firstVisit: number;
+      firstBill?: { invoiceId: string; amountPaise: number; channel: string } };
     const customers = new Map<string, Cust>();
     const periodBills: { id: string; key: string; at: number; data: DocumentData; isPos: boolean }[] = [];
 
@@ -1600,6 +1601,7 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
         const c = customers.get(key) || { key, name: '', phone: '', visits: 0, spendPaise: 0, lastVisit: 0, firstVisit: firstVisit.get(key)! };
         c.visits++;
         c.spendPaise += total;
+        if (at === c.firstVisit && !c.firstBill) c.firstBill = { invoiceId: o.invoiceId || o.invoiceNumber || id, amountPaise: total, channel: isPos ? 'POS' : 'Website' };
         if (at >= c.lastVisit) {
           c.lastVisit = at;
           c.name = o.customerName || o.shippingAddress?.fullName || c.name || 'Customer';
@@ -1625,6 +1627,19 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
       customerKey: c.key, name: c.name, phone: c.phone, visits: c.visits, spend: rupees(c.spendPaise),
       lastVisit: iso(c.lastVisit), isNew: c.firstVisit >= startMs
     }));
+    // First-time customers grouped by the day of their first-ever bill.
+    const newByDay = new Map<string, any[]>();
+    for (const c of [...customers.values()].filter(c => c.firstVisit >= startMs).sort((a, b) => a.firstVisit - b.firstVisit)) {
+      const date = shopDate(new Date(c.firstVisit));
+      const list = newByDay.get(date) || [];
+      list.push({ customerKey: c.key, name: c.name, phone: c.phone, firstVisit: iso(c.firstVisit),
+        firstBillId: c.firstBill?.invoiceId || '', firstBillAmount: rupees(c.firstBill?.amountPaise || 0), channel: c.firstBill?.channel || '',
+        visitsInPeriod: c.visits, spendInPeriod: rupees(c.spendPaise) });
+      newByDay.set(date, list);
+    }
+    const newCustomersDaily = [...newByDay].sort(([a], [b]) => a.localeCompare(b)).map(([date, list]) => ({
+      date, count: list.length, firstBillTotal: Math.round(list.reduce((s, c) => s + c.firstBillAmount, 0) * 100) / 100, customers: list
+    }));
     const totalSalesPaise = periodBills.reduce((s, b) => s + paise(b.data.totalAmount ?? b.data.total ?? 0), 0);
 
     res.json({
@@ -1641,6 +1656,7 @@ reportsRouter.get('/reports/party/customer-visits', async (req, res) => {
       },
       daily,
       customers: customerRows,
+      newCustomersDaily,
       visits: visits.reverse()
     });
   } catch (e) {

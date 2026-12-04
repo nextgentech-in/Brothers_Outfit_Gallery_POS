@@ -6,17 +6,20 @@ import { SummaryCards, type MetricCardItem } from '../shared/SummaryCards';
 import { DataTable, type ColumnDef } from '../shared/DataTable';
 import { downloadCsv, formatINR, formatDateINR, formatDateTimeINR } from '../shared/exportUtils';
 
-type View = 'daily' | 'visits' | 'customers';
+type View = 'daily' | 'new' | 'visits' | 'customers';
 const dayNames = (r: DailyRow) => r.customerList.map(c => `${c.name}${c.phone ? ` (${c.phone})` : ''}${c.bills > 1 ? ` ×${c.bills}` : ''}${c.isNew ? ' [new]' : ''}`).join('; ');
 
 type DayCustomer = { name: string; phone: string; bills: number; isNew: boolean };
 type DailyRow = { date: string; bills: number; uniqueCustomers: number; newCustomers: number; returningCustomers: number; walkInBills: number; sales: number; averageBill: number; customerList: DayCustomer[] };
 type VisitRow = { id: string; invoiceId: string; date: string | null; customerName: string; phone: string; type: 'New' | 'Returning' | 'Walk-in'; channel: string; amount: number };
 type CustomerRow = { customerKey: string; name: string; phone: string; visits: number; spend: number; lastVisit: string | null; isNew: boolean };
+type NewCustomer = { customerKey: string; name: string; phone: string; firstVisit: string | null; firstBillId: string; firstBillAmount: number; channel: string; visitsInPeriod: number; spendInPeriod: number };
+type NewDayRow = { date: string; count: number; firstBillTotal: number; customers: NewCustomer[] };
 type VisitsData = {
   summary: { totalVisits: number; uniqueCustomers: number; newCustomers: number; returningCustomers: number; walkInBills: number; activeDays: number; averageVisitsPerDay: number; totalSales: number };
   daily: DailyRow[];
   customers: CustomerRow[];
+  newCustomersDaily: NewDayRow[];
   visits: VisitRow[];
 };
 
@@ -24,6 +27,7 @@ const EMPTY: VisitsData = {
   summary: { totalVisits: 0, uniqueCustomers: 0, newCustomers: 0, returningCustomers: 0, walkInBills: 0, activeDays: 0, averageVisitsPerDay: 0, totalSales: 0 },
   daily: [],
   customers: [],
+  newCustomersDaily: [],
   visits: []
 };
 
@@ -45,7 +49,7 @@ export function CustomerVisitsReport() {
     try {
       const q = new URLSearchParams({ from: filters.fromDate, to: filters.toDate, channel });
       const res = await readAdmin<VisitsData>(`reports/party/customer-visits?${q.toString()}`);
-      setData({ ...EMPTY, ...res, daily: (res.daily || []).map(d => ({ ...d, customerList: d.customerList || [] })) });
+      setData({ ...EMPTY, ...res, newCustomersDaily: res.newCustomersDaily || [], daily: (res.daily || []).map(d => ({ ...d, customerList: d.customerList || [] })) });
       setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
     } catch (err) {
       setError((err as Error).message);
@@ -61,6 +65,10 @@ export function CustomerVisitsReport() {
       downloadCsv(`Customer_Visits_Daily_${filters.fromDate}_to_${filters.toDate}`,
         ['Date', 'Bills (Visits)', 'Unique Customers', 'New Customers', 'Returning Customers', 'Walk-in Bills', 'Sales', 'Average Bill', 'Customers (phone)'],
         data.daily.map(r => [r.date, r.bills, r.uniqueCustomers, r.newCustomers, r.returningCustomers, r.walkInBills, r.sales, r.averageBill, dayNames(r)]));
+    } else if (view === 'new') {
+      downloadCsv(`New_Customers_${filters.fromDate}_to_${filters.toDate}`,
+        ['First Visit Date', 'Time', 'Customer', 'Phone', 'First Bill #', 'First Bill Amount', 'Channel', 'Visits in Period', 'Spend in Period'],
+        data.newCustomersDaily.flatMap(d => d.customers.map(c => [d.date, formatDateTimeINR(c.firstVisit), c.name, c.phone, c.firstBillId, c.firstBillAmount, c.channel, c.visitsInPeriod, c.spendInPeriod])));
     } else if (view === 'visits') {
       downloadCsv(`Customer_Visits_Log_${filters.fromDate}_to_${filters.toDate}`,
         ['Date & Time', 'Customer', 'Phone', 'Type', 'Bill #', 'Channel', 'Amount'],
@@ -108,6 +116,27 @@ export function CustomerVisitsReport() {
     { key: 'averageBill', header: 'Avg Bill (₹)', align: 'right', sortable: true, render: r => formatINR(r.averageBill) }
   ], []);
 
+  const newColumns: ColumnDef<NewDayRow>[] = useMemo(() => [
+    { key: 'date', header: 'Date', sortable: true, render: r => <strong>{formatDateINR(r.date)}</strong> },
+    { key: 'count', header: 'New Customers', align: 'right', sortable: true, render: r => <span className="badge badge-green">{r.count}</span> },
+    {
+      key: 'customers', header: 'First-time customers',
+      render: r => (
+        <div style={{ display: 'grid', gap: 4, minWidth: 320 }}>
+          {r.customers.map(c => (
+            <div key={c.customerKey} style={{ display: 'flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' }}>
+              <strong>{c.name}</strong>
+              {c.phone ? <a href={`tel:${c.phone}`} style={{ color: '#475569', fontVariantNumeric: 'tabular-nums' }}>{c.phone}</a> : <span style={{ color: '#94A3B8' }}>No phone</span>}
+              <span style={{ color: '#788398', fontSize: 12 }}>{c.firstBillId} · {formatINR(c.firstBillAmount)} · {c.channel}</span>
+              {c.visitsInPeriod > 1 && <span className="badge badge-gray">Came back ×{c.visitsInPeriod - 1}</span>}
+            </div>
+          ))}
+        </div>
+      )
+    },
+    { key: 'firstBillTotal', header: 'First Bills (₹)', align: 'right', sortable: true, render: r => formatINR(r.firstBillTotal) }
+  ], []);
+
   const visitColumns: ColumnDef<VisitRow>[] = useMemo(() => [
     { key: 'date', header: 'Date & Time', sortable: true, render: r => formatDateTimeINR(r.date) },
     { key: 'customerName', header: 'Customer', sortable: true, render: r => <strong>{r.customerName}</strong> },
@@ -153,6 +182,7 @@ export function CustomerVisitsReport() {
           <span>View:</span>
           <select value={view} onChange={e => setView(e.target.value as View)} style={selectStyle}>
             <option value="daily">Date-wise (with customer names)</option>
+            <option value="new">New customers (first-time, date-wise)</option>
             <option value="visits">Visit log (every bill)</option>
             <option value="customers">Customer-wise totals</option>
           </select>
@@ -166,6 +196,7 @@ export function CustomerVisitsReport() {
       <SummaryCards cards={summaryCards} />
 
       {view === 'daily' && <DataTable columns={dailyColumns} data={data.daily} keyField="date" loading={loading} emptyMessage="No customer visits in the selected period." />}
+      {view === 'new' && <DataTable columns={newColumns} data={data.newCustomersDaily} keyField="date" loading={loading} emptyMessage="No first-time customers in the selected period." />}
       {view === 'visits' && <DataTable columns={visitColumns} data={data.visits} keyField="id" loading={loading} emptyMessage="No customer visits in the selected period." />}
       {view === 'customers' && <DataTable columns={customerColumns} data={data.customers} keyField="customerKey" loading={loading} emptyMessage="No identified customers visited in the selected period." />}
     </>
