@@ -12,6 +12,12 @@ For local builds, run `npm ci`, `npm --prefix desktop ci`, and `npm --prefix des
 
 On the shop PC, open **POS → Open device invitation**, paste a fresh owner-generated pairing link, and sign in online. Open Billing while connected to cache the catalog. The installer does not need Firebase credentials or API keys.
 
+## Send to another user
+
+Extract the ZIP and run **Brothers Outfit POS Setup <version>.exe** (the current version, e.g. 0.2.2). The installer is unsigned, so Windows may show a publisher warning. Share the ZIP through a channel the recipient can verify.
+
+The owner must generate a fresh one-time device link from the local shop preview for each PC. The recipient pastes that link in the installed app and signs in with their own staff PIN. Send the invitation and PIN privately, separately from the ZIP. The invitation expires after ten minutes.
+
 ## Working offline
 
 Windows keeps the local catalog, held bills, and pending sales in the app profile's IndexedDB database. Offline access depends on a recent verified session under the same Windows user and is capped by the server session expiry or eight hours, whichever is sooner. An expired session requires connectivity. Cache and bill details are stored under the Windows user profile, so use a dedicated shop account with disk encryption and screen locking.

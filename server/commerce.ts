@@ -168,7 +168,7 @@ export function changeStock(product: Product, sku: string, delta: number): { pro
 function publicProduct(doc: FirebaseFirestore.QueryDocumentSnapshot, costs?: ReturnType<typeof parseCostRecord>) {
   const data = mergeCosts(doc.data(), costs);
   return { id: doc.id, name: data.name || '', sku: data.sku || '', productNumber: data.productNumber ?? null, demoOnly: data.demoOnly === true, barcode: data.barcode || data.posBarcode || '', price: data.salePrice ?? data.price ?? 0,
-    brand: data.brand || '', design: data.design || '', fabric: data.fabric || '', mrp: data.mrp ?? 0, costPrice: data.costPrice ?? data.cost_price ?? data.purchasePrice ?? 0,
+    brand: data.brand || '', design: data.design || '', fabric: data.fabric || '', mrp: data.mrp ?? 0, costPrice: data.costPrice ?? data.cost_price ?? data.purchasePrice ?? data.purchase_price ?? 0,
     category: data.category || '', subCategory: data.subCategory || '', shortDescription: data.shortDescription || '',
     description: data.description || '', gsl: data.gsl || '', active: data.active !== false, giftItem: data.giftItem === true,
     gstEnabled: data.gstEnabled === true, gstPercent: data.gstEnabled === true ? Number(data.gstPercent || 0) : 0,
@@ -176,7 +176,8 @@ function publicProduct(doc: FirebaseFirestore.QueryDocumentSnapshot, costs?: Ret
     image: data.thumbnailUrl || data.image || data.images?.[0]?.url || data.images?.[0] || '',
     variants: (data.variants || []).map((v: Variant) => ({ sku: v.sku, variantSequence: v.variantSequence ?? null, barcode: v.barcode || v.posBarcode || '', size: v.size, color: v.color,
       onHand: Number(v.stock ?? v.quantity ?? 0), reserved: Number(v.reserved ?? 0), reorderThreshold: Number(v.reorderThreshold ?? data.reorderThreshold ?? 5), stock: Number(v.stock ?? v.quantity ?? 0) - Number(v.reserved ?? 0), price: Number(v.price ?? v.salePrice ?? data.salePrice ?? data.price ?? 0),
-      mrp: Number(v.mrp ?? data.mrp ?? 0), costPrice: Number(v.costPrice ?? v.cost_price ?? v.purchasePrice ?? data.costPrice ?? data.cost_price ?? 0) })) };
+      mrp: Number(v.mrp ?? data.mrp ?? 0), costPrice: Number(v.costPrice ?? v.cost_price ?? v.purchasePrice ?? v.purchase_price ??
+        data.costPrice ?? data.cost_price ?? data.purchasePrice ?? data.purchase_price ?? 0) })) };
 }
 export const commerceRouter = Router();
 commerceRouter.get('/products', async (_req, res) => {

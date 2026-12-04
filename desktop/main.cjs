@@ -14,6 +14,7 @@ const json = (body, status = 200) => Response.json(body, { status, headers: { 'C
 const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 const smoke = !app.isPackaged && process.argv.includes('--desktop-smoke');
 let simulateUnreachableApi = false;
+const billingSmoke = smoke && process.argv.includes('--billing-fixture');
 if (smoke) app.setPath('userData', mkdtempSync(path.join(tmpdir(), 'brothers-pos-smoke-')));
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -26,6 +27,8 @@ else {
     const root = app.isPackaged ? path.join(process.resourcesPath, 'pos-ui') : path.join(__dirname, '..', 'dist');
     const offlineIdentity = path.join(app.getPath('userData'), 'offline-identity');
     let canSaveIdentity = true;
+    const postedSales = new Map();
+    let fixtureStock = 3;
 
     await browser.protocol.handle('https', async request => {
       const url = new URL(request.url);
@@ -35,6 +38,21 @@ else {
       }
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname === '/api/desktop/status') return json({ desktop: true });
+        if (billingSmoke) {
+          const endpoint = url.pathname.slice(5);
+          if (endpoint === 'auth/me') return json({ uid: 'fixture', role: 'owner', desktopOffline: simulateUnreachableApi });
+          if (simulateUnreachableApi) return json({ error: 'Simulated offline connection' }, 503);
+          if (endpoint === 'auth/csrf') return json({ token: 'fixture' });
+          if (endpoint === 'products') return json({ items: [{ id: 'fixture-product', name: 'Offline fixture shirt',
+            sku: 'OFFLINE-001', barcode: 'OFFLINE-001', stock: fixtureStock, mrp: 250, price: 250, active: true, variants: [] }] });
+          if (endpoint === 'pos/sale') {
+            const sale = await request.json();
+            if (sale.lines?.[0]?.sku !== 'OFFLINE-001' || sale.lines[0].quantity !== 1 || sale.expectedTotal !== 250) return json({ error: 'Unexpected fixture sale' }, 422);
+            if (!postedSales.has(sale.requestId)) { fixtureStock--; postedSales.set(sale.requestId, sale); }
+            return json({ invoiceId: 'BOG-FIXTURE-1', orderId: 'POS-FIXTURE', total: 250, issuedAt: new Date().toISOString() }, 201);
+          }
+          return json({ items: [] });
+        }
         const isIdentity = url.pathname === '/api/auth/me';
         if (url.pathname === '/api/auth/logout' || url.pathname === '/api/auth/login') {
           canSaveIdentity = false;
@@ -43,7 +61,14 @@ else {
         let response;
         try {
           if (simulateUnreachableApi) throw new Error('Simulated offline connection');
+          const headers = new Headers(request.headers);
+          // Chromium can omit Origin when relaying a protocol request. Restore it
+          // only for POSTs referred by our own bundled POS pages.
+          if (request.method === 'POST' && request.referrer.startsWith(origin + '/')) {
+            headers.set('Origin', origin);
+          }
           response = await browser.fetch(request, {
+            headers,
             credentials: 'include', redirect: 'manual', bypassCustomProtocolHandlers: true,
             signal: AbortSignal.timeout(request.method === 'GET' ? 8_000 : 90_000)
           });
@@ -100,6 +125,7 @@ else {
     window.webContents.setWindowOpenHandler(({ url }) => {
       const target = new URL(url);
       if (target.origin === origin && /^\/api\/public\/bills\//.test(target.pathname) ||
+          target.origin === 'https://www.brothersoutfitgallery.com' && /^\/admin\/products\/(?:new|[^/]+\/edit)$/.test(target.pathname) ||
           target.protocol === 'https:' && ['wa.me', 'web.whatsapp.com'].includes(target.hostname) ||
           target.protocol === 'sms:') void shell.openExternal(url).catch(() => {});
       return { action: 'deny' };
@@ -126,13 +152,18 @@ else {
       ]));
     }
     setMenu();
-    await window.loadURL(origin + (smoke ? '/login?desktop-pair=1' : '/'));
+    await window.loadURL(origin + (smoke && !billingSmoke ? '/login?desktop-pair=1' : '/'));
     void updates?.check().catch(() => {});
     if (smoke) {
       const csrf = await window.webContents.executeJavaScript(`(async () => {
         if (!document.querySelector('#desktop-invite')) throw Error('Bundled pairing screen did not render');
         const status = await fetch('/api/desktop/status').then(r => r.json());
         const csrf = await fetch('/api/auth/csrf').then(r => r.json());
+        const login = await fetch('/api/auth/login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf.token },
+          body: '{}'
+        });
+        if (login.status !== 400) throw Error('Hosted sign-in validation returned ' + login.status);
         return status.desktop && typeof csrf.token === 'string';
       })()`);
       const cookies = await browser.cookies.get({ url: origin, name: '__Host-bo_csrf' });
