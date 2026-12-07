@@ -1066,8 +1066,8 @@ commerceRouter.post('/orders/edit-bill', async (req, res) => {
       if (amountChanged && !singlePayment) {
         throw Object.assign(new Error('Keep the original total on bills paid by split payment or udhar.'), { status: 422 });
       }
-      if (total <= 0 || total > 10_000_000) {
-        throw Object.assign(new Error('Enter a positive bill total within the supported limit.'), { status: 422 });
+      if (total < 0 || total > 10_000_000) {
+        throw Object.assign(new Error('Enter a bill total of ₹0 or more within the supported limit.'), { status: 422 });
       }
       const settlement = amountChanged ? paymentBreakdown(total, method,
         undefined, method === 'cash' ? Math.max(Number(order.cashTendered || 0), total) : undefined) : {};

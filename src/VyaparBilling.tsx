@@ -1500,7 +1500,7 @@ export function VyaparBilling({
             <button
               type="button"
               className="button secondary vyapar-btn-save-new"
-              disabled={Boolean(redeemError) || amountDue <= 0}
+              disabled={Boolean(redeemError) || amountDue < 0 || !totals.totalGross}
               onClick={() => handleSubmit('new')}
               title="Save bill and immediately open a new invoice form"
             >
@@ -1510,7 +1510,7 @@ export function VyaparBilling({
             <button
               type="button"
               className="button primary vyapar-btn-save-share"
-              disabled={Boolean(redeemError) || amountDue <= 0}
+              disabled={Boolean(redeemError) || amountDue < 0 || !totals.totalGross}
               onClick={() => handleSubmit('share')}
               title="Save bill and open WhatsApp / SMS / PDF receipt sharing"
             >
