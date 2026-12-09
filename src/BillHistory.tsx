@@ -6,21 +6,30 @@ import { readAdmin, writeAdmin } from './adminApi';
 import { returnAmounts } from '../shared/returns';
 import { shopDate } from '../shared/customers';
 import { DeleteBillDialog } from './AdminEditDialogs';
+import { subscribeOrderChanges } from './liveOrders';
 const money=(v:unknown)=>`₹${Number(v||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
 export function BillHistory({onInvoice,role}:{onInvoice:(invoice:any)=>void;role?:string}){
  const [query,setQuery]=useState(()=>new URLSearchParams(location.search).get('phone')||''),[from,setFrom]=useState(''),[to,setTo]=useState(shopDate()),[rows,setRows]=useState<any[]>([]),[total,setTotal]=useState(0),[next,setNext]=useState<number|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState<any>(null),[refunds,setRefunds]=useState<any[]>([]),[deleting,setDeleting]=useState<any>(null);
  const [includeCancelled,setIncludeCancelled]=useState(false);
- const loadSequence=useRef(0), refreshRef=useRef<()=>void>(()=>{});
- async function load(offset=0,showCancelled=includeCancelled){const sequence=++loadSequence.current;setBusy(true);setError('');try{const [data,refund]=await Promise.all([readAdmin<any>(`orders/search?q=${encodeURIComponent(query)}&from=${from||'1900-01-01'}&to=${to}&offset=${offset}&includeCancelled=${showCancelled?1:0}`),readAdmin<any>('refunds/pending')]);if(sequence!==loadSequence.current)return;setRows(old=>offset?[...old,...data.items]:data.items);setNext(data.nextOffset);setTotal(data.total);setRefunds(refund.items);}catch(e){if(sequence===loadSequence.current)setError((e as Error).message);}finally{if(sequence===loadSequence.current)setBusy(false);}}
+ const loadSequence=useRef(0), refreshRef=useRef<(minAgeMs?:number)=>boolean>(()=>false), lastLoadAt=useRef(0), missedChange=useRef(false);
+ async function load(offset=0,showCancelled=includeCancelled){const sequence=++loadSequence.current;lastLoadAt.current=Date.now();setBusy(true);setError('');try{const [data,refund]=await Promise.all([readAdmin<any>(`orders/search?q=${encodeURIComponent(query)}&from=${from||'1900-01-01'}&to=${to}&offset=${offset}&includeCancelled=${showCancelled?1:0}`),readAdmin<any>('refunds/pending')]);if(sequence!==loadSequence.current)return;setRows(old=>offset?[...old,...data.items]:data.items);setNext(data.nextOffset);setTotal(data.total);setRefunds(refund.items);}catch(e){if(sequence===loadSequence.current)setError((e as Error).message);}finally{if(sequence===loadSequence.current)setBusy(false);}}
  const [sticker, setSticker] = useState<DeliveryOrder | null>(null);
  const [editing, setEditing] = useState<any>(null);
- refreshRef.current=()=>{if(!busy&&!selected&&!editing&&!sticker&&navigator.onLine&&document.visibilityState!=='hidden')void load();};
+ // Reload only when an order changes (live), when coming back to the window after
+ // a while, or every 10 minutes as a safety net. Each reload reads every bill in the
+ // date range from Firestore, so a fast timer was the app's biggest read cost.
+ refreshRef.current=(minAgeMs=0)=>{if(busy||selected||editing||sticker||!navigator.onLine||document.visibilityState==='hidden')return false;if(Date.now()-lastLoadAt.current<minAgeMs)return true;void load();return true;};
+ useEffect(()=>{if(missedChange.current&&refreshRef.current())missedChange.current=false;},[busy,selected,editing,sticker]);
  useEffect(()=>{
    void load();
-   const refresh=()=>refreshRef.current();
-   window.addEventListener('brothers-orders-updated',refresh);window.addEventListener('focus',refresh);window.addEventListener('online',refresh);document.addEventListener('visibilitychange',refresh);
-   const timer=window.setInterval(refresh,15000);
-   return()=>{loadSequence.current++;window.clearInterval(timer);window.removeEventListener('brothers-orders-updated',refresh);window.removeEventListener('focus',refresh);window.removeEventListener('online',refresh);document.removeEventListener('visibilitychange',refresh);};
+   let pending:number|undefined;
+   const changed=()=>{window.clearTimeout(pending);pending=window.setTimeout(()=>{if(!refreshRef.current())missedChange.current=true;},1500);};
+   const returned=()=>{if(missedChange.current){if(refreshRef.current())missedChange.current=false;}else refreshRef.current(60_000);};
+   const reconnected=()=>{missedChange.current=!refreshRef.current();};
+   const stopLive=subscribeOrderChanges(changed);
+   window.addEventListener('focus',returned);window.addEventListener('online',reconnected);document.addEventListener('visibilitychange',returned);
+   const timer=window.setInterval(()=>refreshRef.current(),10*60_000);
+   return()=>{loadSequence.current++;stopLive();window.clearTimeout(pending);window.clearInterval(timer);window.removeEventListener('focus',returned);window.removeEventListener('online',reconnected);document.removeEventListener('visibilitychange',returned);};
  },[]);
  async function refund(event:FormEvent<HTMLFormElement>,id:string){event.preventDefault();const f=new FormData(event.currentTarget),key=`refund-pending-${id}`;setBusy(true);setError('');try{const payload=JSON.parse(localStorage.getItem(key)||'null')||{requestId:crypto.randomUUID(),returnId:id,amount:Number(f.get('amount')),method:f.get('method'),reference:f.get('reference')};localStorage.setItem(key,JSON.stringify(payload));await writeAdmin('orders/refund',payload);localStorage.removeItem(key);setNotice('Paid refund recorded.');await load();}catch(e){if([400,404,409,422].includes((e as any).status))localStorage.removeItem(key);setError((e as Error).message);}finally{setBusy(false);}}
  const transitions:Record<string,string[]>={Processing:['Confirmed','Packed','Cancelled'],Confirmed:['Packed','Cancelled'],Packed:['Shipped','Cancelled'],Shipped:['Delivered','Cancelled']};

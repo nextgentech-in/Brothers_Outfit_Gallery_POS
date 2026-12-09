@@ -1,7 +1,7 @@
 import { rewardAccount, rewardDefaults, rewardRule, rewardRuleSchema } from './rewards.js';
 import { Router } from 'express';
 import { createHash } from 'node:crypto';
-import { FieldValue, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { FieldValue, type Firestore, type QueryDocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { firebase } from './firebase.js';
 import { idempotent } from './transactions.js';
@@ -40,16 +40,27 @@ operationsRouter.get('/orders/search', async(req,res)=>{
     const db=firebase().db, term=String(req.query.q||'').trim().slice(0,200), from=String(req.query.from||'1900-01-01'),to=String(req.query.to||shopDate());
     const {start,end}=range(from,to);
     const rows=await db.collection('orders').where('createdAt','>=',start).where('createdAt','<',end).orderBy('createdAt','desc').get();
-    const invoices=await db.collection('erp_invoices').where('createdAt','>=',start).where('createdAt','<',end).get();
-    const invoiceByOrder=new Map(invoices.docs.map(d=>[d.data().orderId,{id:d.id,...d.data()}]));
+    const invoiceByOrder=new Map<string,any>();
+    const addInvoices=(docs:QueryDocumentSnapshot[])=>{for(const d of docs)invoiceByOrder.set(d.data().orderId,{id:d.id,...d.data()});};
+    // A search can match an invoice number, so it needs every invoice in the range.
+    // Without one, only the 50 bills on screen need their invoice, which saves
+    // reading the whole invoice collection on every load.
+    if(term)addInvoices((await db.collection('erp_invoices').where('createdAt','>=',start).where('createdAt','<',end).get()).docs);
     const found=rows.docs.map(d=>{
       const order = d.data();
       const channel = order.createdBy === 'admin-pos' || String(order.channel).toLowerCase() === 'pos' || /^(POS|EX)-/.test(d.id) ? 'POS' : 'Website';
-      return {...order,id:d.id,channel,status:isCancelledOrder(order)?'Cancelled':order.status,invoice:invoiceByOrder.get(d.id)};
+      return {...order,id:d.id,channel,status:isCancelledOrder(order)?'Cancelled':order.status};
     }).filter(order => ['1','true'].includes(String(req.query.includeCancelled)) || !isHiddenWebsiteOrder(order)
-    ).filter((o:any)=>!term || `${o.id} ${o.customerName||o.shippingAddress?.fullName||''} ${o.customerPhone||o.shippingAddress?.phone||o.userPhone||''} ${o.invoice?.id||''}`.toLowerCase().includes(term.toLowerCase()) || (Boolean(mobileNumber(term))&&mobileNumber(term)===mobileNumber(o.customerPhone||o.shippingAddress?.phone||o.userPhone||'')));
+    ).filter((o:any)=>!term || `${o.id} ${o.customerName||o.shippingAddress?.fullName||''} ${o.customerPhone||o.shippingAddress?.phone||o.userPhone||''} ${invoiceByOrder.get(o.id)?.id||''}`.toLowerCase().includes(term.toLowerCase()) || (Boolean(mobileNumber(term))&&mobileNumber(term)===mobileNumber(o.customerPhone||o.shippingAddress?.phone||o.userPhone||'')));
     const offset=Math.max(0,Math.min(1000000,Number(req.query.offset)||0));
-    const items = found.slice(offset, offset + 50).map(order => {
+    const page=found.slice(offset, offset + 50);
+    if(!term){
+      const ids=page.map(order=>order.id);
+      const chunks=await Promise.all(Array.from({length:Math.ceil(ids.length/30)},(_,i)=>db.collection('erp_invoices').where('orderId','in',ids.slice(i*30,i*30+30)).get()));
+      // Keep only invoices from the searched range, as the full range query did.
+      for(const chunk of chunks)addInvoices(chunk.docs.filter(d=>{const value=d.data().createdAt,at=value?.toMillis?.()??(value instanceof Date?value.getTime():undefined);return typeof at==='number'&&at>=start.getTime()&&at<end.getTime();}));
+    }
+    const items = page.map(order => ({...order,invoice:invoiceByOrder.get(order.id)})).map(order => {
       const invoice = order.invoice;
       if (!invoice || !/^BOG-[\w.-]{1,80}$/.test(invoice.id)) return order;
       return { ...order, invoice: { ...invoice, billUrl: customerBillUrl(invoice.id) } };
