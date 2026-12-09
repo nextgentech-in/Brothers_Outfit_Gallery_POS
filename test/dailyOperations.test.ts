@@ -137,6 +137,15 @@ test('bill search matches the same customer with or without country code',async(
  assert.ok(validBillLink(order.invoice.id,url.searchParams.get('expires'),url.searchParams.get('sig')));
 });
 
+test('bill history without a search still shows each bill with its invoice',async()=>{
+ const searched=await (await fetch(base+'/orders/search?q=919876543210')).json();
+ const expected=searched.items.find((o:any)=>o.customerName==='Test Customer' && o.invoice);
+ const data=await (await fetch(base+'/orders/search?from=1900-01-01')).json();
+ const order=data.items.find((o:any)=>o.id===expected.id);
+ assert.equal(order?.invoice?.id,expected.invoice.id);
+ assert.ok(order.invoice.billUrl);
+});
+
 test('bill pricing retains the exact edited amount and conserves paise across lines', () => {
   const lines = [
     priceBillLine(3, 17, 40.01, 'amount'),

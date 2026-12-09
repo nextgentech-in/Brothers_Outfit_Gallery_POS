@@ -27,6 +27,8 @@ import { CreditDueFields } from './CreditView';
 import { VyaparBilling } from './VyaparBilling';
 import { dueDateAfter, validDueDate } from '../shared/credit';
 import { customerDetailsError, displayBirthDate, mobileNumber, shopDate, type Customer } from '../shared/customers';
+import { lastAdminWriteAt, noteAdminWrite } from './adminApi';
+import { subscribeOrderChanges } from './liveOrders';
 import { recoverToHeld, cacheCatalog, cachedCatalog, queueSale, queuedSales, removeSale, syncQueuedSales, holdBill, heldBills, removeHeldBill, type HeldBill, type QueuedSale } from './offlineQueue';
 
 const websiteProductsUrl = 'https://www.brothersoutfitgallery.com/admin/products';
@@ -185,6 +187,26 @@ export function ReceiptDialog({ invoice, shop, preview = false, onClose }: { inv
 // Last data loaded in this browser tab, so switching screens shows it instantly
 // while a fresh copy loads. Kept in memory only; a page reload starts clean.
 const sessionData = new Map<string, { items?: unknown[] } & Shop>();
+// When each path above was requested. A copy requested less than a minute ago,
+// with no save from this tab since, is reused when switching screens instead of
+// reading the whole collection from Firestore again.
+const sessionFetchedAt = new Map<string, number>();
+const SCREEN_SWITCH_MAX_AGE_MS = 60_000;
+const BACKGROUND_REFRESH_GAP_MS = 3 * 60_000;
+function recentlyFetched(path: string, maxAgeMs: number) {
+  const at = sessionFetchedAt.get(path) || 0;
+  return maxAgeMs > 0 && sessionData.has(path) && Date.now() - at < maxAgeMs && at > lastAdminWriteAt();
+}
+/** Takes sold quantities off the shown stock, the same way the server does. */
+function deductSoldLines(products: Product[], lines: QueuedSale['lines']) {
+  return products.map(product => {
+    const sold = lines.filter(line => line.productId === product.id);
+    if (!sold.length) return product;
+    const remaining = (stock: number, sku?: string) => Math.max(0, stock -
+      sold.filter(line => !sku || line.sku === sku).reduce((sum, line) => sum + line.quantity, 0));
+    return { ...product, stock: remaining(product.stock), variants: product.variants.map(variant => ({ ...variant, stock: remaining(variant.stock, variant.sku) })) };
+  });
+}
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(`/api/${path}`, { credentials: 'same-origin' });
   if (!(res.headers.get('content-type') || '').includes('application/json')) throw new Error('The admin API is unavailable on this deployment. Check the Vercel function and environment settings.');
@@ -196,7 +218,7 @@ async function get<T>(path: string): Promise<T> {
 async function send<T>(path: string, body: unknown): Promise<T> {
   const csrf = await get<{ token: string }>('auth/csrf');
   const res = await fetch(`/api/${path}`, { method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf.token }, body: JSON.stringify(body) });
+    headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrf.token }, body: JSON.stringify(body) }).finally(noteAdminWrite);
   if (!(res.headers.get('content-type') || '').includes('application/json')) throw new Error('The admin API is unavailable on this deployment.');
   const result = await res.json();
   if (!res.ok) throw Object.assign(new Error(result.error || 'Operation failed.'), { status: res.status });
@@ -566,7 +588,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       case 'shop-details': setShop(value); break;
     }
   }
-  async function load(background = false) {
+  async function load(background = false, maxAgeMs = 0) {
     if (!background) {
       setLoading(true);
       setError('');
@@ -576,12 +598,14 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       suppliers: ['suppliers', 'purchases', 'products'],
       'purchase-orders': ['suppliers', 'products', 'purchase-orders', 'purchases'],
       reports: ['orders', 'invoices'], sync: ['sync-health'] };
-    const wanted = background ? ['products', 'customers'] : paths[tab] || [];
+    const shown = background ? ['products', 'customers'] : paths[tab] || [];
     // Show what this session already loaded straight away; fresh data replaces it below.
-    if (!background) wanted.forEach(path => { const cached = sessionData.get(path); if (cached) apply(path, cached, false); });
+    if (!background) shown.forEach(path => { const cached = sessionData.get(path); if (cached) apply(path, cached, false); });
+    const wanted = shown.filter(path => !recentlyFetched(path, maxAgeMs));
     try {
+      const startedAt = Date.now();
       const values = await Promise.all(wanted.map(path => get<{ items?: unknown[] } & Shop>(path)));
-      values.forEach((value, i) => { sessionData.set(wanted[i], value); apply(wanted[i], value, true); });
+      values.forEach((value, i) => { sessionData.set(wanted[i], value); sessionFetchedAt.set(wanted[i], startedAt); apply(wanted[i], value, true); });
       if (tab === 'suppliers') {
         try {
           const balData = await get<{ items: { id: string; name: string; balance: number }[] }>('suppliers/balances');
@@ -604,11 +628,27 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     }
     finally { if (!background) setLoading(false); }
   }
-  useEffect(() => { void load(); }, [tab]);
+  useEffect(() => { void load(false, SCREEN_SWITCH_MAX_AGE_MS); }, [tab]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const backgroundRefresh = useRef<{ timer?: number; lastAt: number }>({ lastAt: 0 });
+  function scheduleBackgroundRefresh() {
+    const state = backgroundRefresh.current;
+    if (state.timer !== undefined) return;
+    const delay = Math.max(2_000, state.lastAt + BACKGROUND_REFRESH_GAP_MS - Date.now());
+    state.timer = window.setTimeout(() => { state.timer = undefined; state.lastAt = Date.now(); void loadRef.current(true); }, delay);
+  }
+  useEffect(() => () => window.clearTimeout(backgroundRefresh.current.timer), []);
+  function refreshCustomers() {
+    const startedAt = Date.now();
+    void get<{ items?: unknown[] } & Shop>('customers').then(value => {
+      sessionData.set('customers', value); sessionFetchedAt.set('customers', startedAt); apply('customers', value, true);
+    }).catch(() => { /* The background refresh will try again. */ });
+  }
   useEffect(() => {
     if (tab !== 'products') return;
     const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine && !selected && !creating) void load();
+      if (document.visibilityState === 'visible' && navigator.onLine && !selected && !creating) void load(false, SCREEN_SWITCH_MAX_AGE_MS);
     };
     window.addEventListener('focus', refreshOnReturn);
     window.addEventListener('online', refreshOnReturn);
@@ -623,11 +663,8 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   }, [tab]);
   useEffect(() => {
     if (tab !== 'orders') return;
-    const stream = new EventSource('/api/orders/stream');
-    const refreshHistory = () => window.dispatchEvent(new Event('brothers-orders-updated'));
-    stream.addEventListener('order-updated', refreshHistory);
-    stream.addEventListener('new-order', () => {
-      refreshHistory();
+    return subscribeOrderChanges(change => {
+      if (change.type !== 'new-order') return;
       setNewOrderCount(n => n + 1);
       setNotice('A new website order arrived.');
       void load();
@@ -638,7 +675,6 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
           oscillator.onended = () => void audio.close(); } catch { /* Browser denied audio. Badge still works. */ }
       }
     });
-    return () => stream.close();
   }, [tab, soundEnabled]);
   const shownProducts = useMemo(() => {
     const raw = query.trim();
@@ -832,13 +868,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     </>}
     {tab === 'pos' && (
       <VyaparBilling
-        products={products.map(product => {
-          const pending = offlineSales.flatMap(sale => sale.lines).filter(line => line.productId === product.id);
-          if (!pending.length) return product;
-          const remaining = (stock: number, sku?: string) => Math.max(0, stock -
-            pending.filter(line => !sku || line.sku === sku).reduce((sum, line) => sum + line.quantity, 0));
-          return { ...product, stock: remaining(product.stock), variants: product.variants.map(variant => ({ ...variant, stock: remaining(variant.stock, variant.sku) })) };
-        })}
+        products={offlineSales.length ? deductSoldLines(products, offlineSales.flatMap(sale => sale.lines)) : products}
         customers={customers}
         role={role}
         initialInvoiceNumber={invoices.length ? Number(invoices[0].id.split('-').pop() || '0') + 1 : 1}
@@ -933,7 +963,13 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
           }
           if (result) {
             setInvoices(previous => [inv, ...previous.filter(invoice => invoice.id !== inv.id)]);
-            void load(true);
+            // Show the sold stock straight away instead of re-reading every product
+            // and customer after each bill; a full refresh still runs in the
+            // background at most every few minutes.
+            setProducts(previous => deductSoldLines(previous, sale.lines));
+            const phone = mobileNumber(sale.customerPhone || '');
+            if (phone && !customers.some(customer => mobileNumber(customer.phone || '') === phone)) refreshCustomers();
+            scheduleBackgroundRefresh();
           }
           return invoiceId;
         }}
@@ -1293,6 +1329,8 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
                 setNotice(message);
                 sessionData.delete('products');
                 sessionData.delete('purchases');
+                sessionFetchedAt.delete('products');
+                sessionFetchedAt.delete('purchases');
                 void load();
               }}
             />

@@ -50,6 +50,7 @@ import { ProductFormDialog, type NewProductInput } from './ProductForm';
 import { PurchaseReceive, type PurchaseInput } from './PurchaseReceive';
 import { BarcodeBatch, type BatchLabelProduct } from './BarcodeBatch';
 import { BillHistory } from './BillHistory';
+import { subscribeOrderChanges } from './liveOrders';
 import { AddSupplierDialog, SupplierPaymentDialog, ReceiptDialog } from './Commerce';
 import { CreditForm } from './CreditView';
 import { PurchaseReturnDialog } from './reports/transactions/PurchaseReturnDialog';
@@ -132,7 +133,7 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
   const [notice, setNotice] = useState('');
   const [whatsappDraft,setWhatsappDraft]=useState<WhatsAppDraft | null>(null);
   const [customerCoinsOpen, setCustomerCoinsOpen] = useState(false);
-  const latestDashboardRequest=useRef(0);
+  const latestDashboardRequest=useRef(0), lastDashboardLoadAt=useRef(0);
 
   // Date & Channel Filters
   const [preset, setPreset] = useState<DatePreset>('today');
@@ -197,6 +198,7 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
   // Main Dashboard Data Fetch
   const loadDashboard = useCallback(async (background=false) => {
     const request=++latestDashboardRequest.current;
+    lastDashboardLoadAt.current=Date.now();
     if(!background)setLoading(true);
     setError('');
     try {
@@ -270,11 +272,22 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
       setWishBusy(false);
     }
   }
+  // The summary reads every product, customer and credit account, so it reloads
+  // only when an order changes (live), when coming back to the window after a
+  // while, or every 10 minutes as a safety net, not on a 30-second timer.
   useEffect(()=>{
-    const refresh=()=>{if(navigator.onLine&&document.visibilityState!=='hidden')void loadDashboard(true);};
-    window.addEventListener('focus',refresh);window.addEventListener('online',refresh);document.addEventListener('visibilitychange',refresh);
-    const timer=window.setInterval(refresh,30000);
-    return()=>{window.clearInterval(timer);window.removeEventListener('focus',refresh);window.removeEventListener('online',refresh);document.removeEventListener('visibilitychange',refresh);};
+    let missed=false, pending:number|undefined;
+    const refresh=(minAgeMs=0)=>{
+      if(!navigator.onLine||document.visibilityState==='hidden'){missed=true;return;}
+      if(!missed&&Date.now()-lastDashboardLoadAt.current<minAgeMs)return;
+      missed=false;void loadDashboard(true);
+    };
+    const changed=()=>{window.clearTimeout(pending);pending=window.setTimeout(()=>refresh(),3000);};
+    const returned=()=>{if(document.visibilityState!=='hidden')refresh(60_000);}, reconnected=()=>refresh();
+    const stopLive=subscribeOrderChanges(changed);
+    window.addEventListener('focus',returned);window.addEventListener('online',reconnected);document.addEventListener('visibilitychange',returned);
+    const timer=window.setInterval(()=>refresh(),10*60_000);
+    return()=>{stopLive();window.clearTimeout(pending);window.clearInterval(timer);window.removeEventListener('focus',returned);window.removeEventListener('online',reconnected);document.removeEventListener('visibilitychange',returned);};
   },[loadDashboard]);
 
   // Handle Preset Changes
