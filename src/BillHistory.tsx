@@ -18,12 +18,13 @@ export function BillHistory({onInvoice,role}:{onInvoice:(invoice:any)=>void;role
  // Reload only when an order changes (live), when coming back to the window after
  // a while, or every 10 minutes as a safety net. Each reload reads every bill in the
  // date range from Firestore, so a fast timer was the app's biggest read cost.
+ // Live reloads are spaced at least a minute apart so a rush of bills costs one reload.
  refreshRef.current=(minAgeMs=0)=>{if(busy||selected||editing||sticker||!navigator.onLine||document.visibilityState==='hidden')return false;if(Date.now()-lastLoadAt.current<minAgeMs)return true;void load();return true;};
  useEffect(()=>{if(missedChange.current&&refreshRef.current())missedChange.current=false;},[busy,selected,editing,sticker]);
  useEffect(()=>{
    void load();
    let pending:number|undefined;
-   const changed=()=>{window.clearTimeout(pending);pending=window.setTimeout(()=>{if(!refreshRef.current())missedChange.current=true;},1500);};
+   const changed=()=>{window.clearTimeout(pending);pending=window.setTimeout(()=>{if(!refreshRef.current())missedChange.current=true;},Math.max(1500,lastLoadAt.current+60_000-Date.now()));};
    const returned=()=>{if(missedChange.current){if(refreshRef.current())missedChange.current=false;}else refreshRef.current(60_000);};
    const reconnected=()=>{missedChange.current=!refreshRef.current();};
    const stopLive=subscribeOrderChanges(changed);

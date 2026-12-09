@@ -263,10 +263,9 @@ export async function dispatchNextBirthdayWish(
   const campaignRef = db.collection('erp_birthdayCampaigns').doc(today);
 
   const claim = await db.runTransaction(async tx => {
-    const [campaignSnap, queuedSnap] = await Promise.all([
-      tx.get(campaignRef),
-      tx.get(db.collection('erp_birthdayQueue').where('date', '==', today))
-    ]);
+    // The delivery worker calls this every 45 seconds. Check the campaign first
+    // so the queue is read only when a wish may actually be sent now.
+    const campaignSnap = await tx.get(campaignRef);
     if (!campaignSnap.exists) return { state: 'idle' as const };
     const campaign = campaignSnap.data()!;
     if (Number(campaign.activeLeaseUntil || 0) > nowMs) {
@@ -276,6 +275,7 @@ export async function dispatchNextBirthdayWish(
     if (nextEligibleAt > nowMs) {
       return { state: 'waiting' as const, waitMs: nextEligibleAt - nowMs, nextEligibleAt };
     }
+    const queuedSnap = await tx.get(db.collection('erp_birthdayQueue').where('date', '==', today));
     const candidates = queuedSnap.docs
       .map(d => ({ ref: d.ref, id: d.id, ...(d.data() as Omit<BirthdayQueueItem, 'id'>) }))
       .filter(d => d.status === 'queued')
