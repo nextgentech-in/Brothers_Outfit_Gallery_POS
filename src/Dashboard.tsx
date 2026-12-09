@@ -282,7 +282,8 @@ export function Dashboard({ navigate, role = 'owner' }: DashboardProps) {
       if(!missed&&Date.now()-lastDashboardLoadAt.current<minAgeMs)return;
       missed=false;void loadDashboard(true);
     };
-    const changed=()=>{window.clearTimeout(pending);pending=window.setTimeout(()=>refresh(),3000);};
+    // At most one live reload a minute, so a rush of bills does not re-read everything per bill.
+    const changed=()=>{window.clearTimeout(pending);pending=window.setTimeout(()=>refresh(),Math.max(3000,lastDashboardLoadAt.current+60_000-Date.now()));};
     const returned=()=>{if(document.visibilityState!=='hidden')refresh(60_000);}, reconnected=()=>refresh();
     const stopLive=subscribeOrderChanges(changed);
     window.addEventListener('focus',returned);window.addEventListener('online',reconnected);document.addEventListener('visibilitychange',returned);
