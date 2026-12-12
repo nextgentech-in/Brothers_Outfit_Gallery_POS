@@ -7,6 +7,7 @@ const phoneDigits = (phone: unknown) => {
   const normalized = digits.length === 10 ? `91${digits}` : digits;
   return /^\d{10,15}$/.test(normalized) ? normalized : '';
 };
+export const WHATSAPP_GROUP_LINK = 'https://chat.whatsapp.com/HuUrqwT0uVP4qmHRljcm6c';
 const inr = (value = 0) => '₹' + Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** Format a WhatsApp message caption accompanying a customer's receipt PDF. */
@@ -31,7 +32,8 @@ export function receiptCaption(invoice: FirebaseFirestore.DocumentData & { id: s
     payment ? `Payment: ${payment.toUpperCase()}` : '',
     Number(invoice.creditAmount) > 0 && invoice.creditDueDate ? `Udhar due (${invoice.creditDueDate}): ${inr(invoice.creditAmount)}` : ''
   ].filter(Boolean).join('\n');
-  return [header, greeting, itemLines.join('\n'), summary, 'Your receipt PDF is attached above.'].filter(Boolean).join('\n\n');
+  return [header, greeting, itemLines.join('\n'), summary, 'Your receipt PDF is attached above.',
+    `Join our WhatsApp group for new arrivals and offers:\n${WHATSAPP_GROUP_LINK}`].filter(Boolean).join('\n\n');
 }
 const cloudReady = () => /^v\d+\.\d+$/.test(config.whatsapp.graphVersion) &&
   /^\d+$/.test(config.whatsapp.phoneNumberId) && Boolean(config.whatsapp.accessToken);
