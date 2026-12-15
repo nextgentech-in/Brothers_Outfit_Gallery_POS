@@ -12,6 +12,8 @@ type Variant = Product['variants'][number];
 const variantsOf = (product: Product): Variant[] => product.variants.length ? product.variants
   : [{ sku: product.sku, stock: product.stock, price: product.price, costPrice: product.costPrice, mrp: product.mrp, barcode: product.barcode }];
 const variantName = (variant?: Variant) => [variant?.size || 'Free size', variant?.color].filter(Boolean).join(' · ');
+// Stored prices can carry more than two decimals; the form and schema accept only paise, so round when filling a line.
+const paise = (n?: number) => n === undefined || !Number.isFinite(n) ? undefined : Math.round(n * 100) / 100;
 const money = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive, mode = 'receive', onSuppliersChanged }: {
   products: Product[];
@@ -108,10 +110,10 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       const existing = previous.find(line => line.productId === product.id && line.sku === variant.sku);
       if (count === 0) return previous.filter(line => line !== existing);
       if (existing) return previous.map(line => line === existing ? { ...line, quantity: count } : line);
-      const rate = variant.price ?? product.price;
-      const mrp = variant.mrp ?? product.mrp ?? rate;
+      const rate = paise(variant.price ?? product.price);
+      const mrp = paise(variant.mrp ?? product.mrp) ?? rate;
       return [...previous, { rowId: crypto.randomUUID(), label: product.name, productId: product.id, sku: variant.sku, quantity: count,
-        unitCost: variant.costPrice ?? product.costPrice ?? 0, ...(rate && mrp && rate <= mrp ? { salePrice: rate, mrp } : {}) }];
+        unitCost: paise(variant.costPrice ?? product.costPrice) ?? 0, ...(rate && mrp && rate <= mrp ? { salePrice: rate, mrp } : {}) }];
     });
   }
   function removeSize(product: Product, variant: Variant) {
@@ -135,14 +137,14 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
   const paidNow = fullPayment ? total : amountPaid;
   const patch = (rowId: string, values: Partial<Line>) => setLines(old => old.map(line => line.rowId === rowId ? { ...line, ...values } : line));
   function add(product: Product, variant: Product['variants'][number], count = 1) {
-    const rate = variant.price ?? product.price;
-    const mrp = variant.mrp ?? product.mrp ?? rate;
+    const rate = paise(variant.price ?? product.price);
+    const mrp = paise(variant.mrp ?? product.mrp) ?? rate;
     setLines(previous => {
       const existing = previous.find(line => line.productId === product.id && line.sku === variant.sku);
       if (existing) return previous.map(line => line.rowId === existing.rowId ? { ...line, quantity: line.quantity + count } : line);
       return [...previous, {
         rowId: crypto.randomUUID(), label: product.name, productId: product.id, sku: variant.sku,
-        quantity: count, unitCost: variant.costPrice ?? product.costPrice ?? 0,
+        quantity: count, unitCost: paise(variant.costPrice ?? product.costPrice) ?? 0,
         ...(rate && mrp && rate <= mrp ? { salePrice: rate, mrp } : {})
       }];
     });
@@ -156,7 +158,11 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       const parsed = purchaseSchema.safeParse({ requestId: crypto.randomUUID(), supplierId, supplierInvoice,
         ...(isOrder ? { supplierInvoiceDate: supplierInvoiceDate || undefined, includesTax, supplierAddress } : {}),
         amountPaid: paidNow, fullPayment, paymentMethod, mode, lines: lines.map(({ label, rowId, ...line }) => line) });
-      if (!parsed.success) { setError(parsed.error.issues[0].message); return; }
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0], [, row] = issue.path;
+        const line = issue.path[0] === 'lines' && typeof row === 'number' ? lines[row] : undefined;
+        setError(line ? `${line.label} (${line.sku}): ${issue.message}` : issue.message); return;
+      }
       if (paidNow > total) { setError('Amount paid exceeds total.'); return; }
       command.current = parsed.data;
     }
@@ -221,7 +227,12 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
         )}
       </div>
     )}
-    <form onSubmit={event => void submit(event)}><fieldset disabled={busy || uncertain} className="purchase-fieldset">
+    <form onSubmit={event => void submit(event)} onInvalidCapture={event => {
+      // The browser blocks the save when a field is invalid; name that field here so the reason is never hidden.
+      const field = event.target as HTMLInputElement;
+      const message = `${field.getAttribute('aria-label') || field.closest('label')?.textContent?.trim() || 'A field'}: ${field.validationMessage}`;
+      setError(previous => previous || message);
+    }}><fieldset disabled={busy || uncertain} className="purchase-fieldset">
       <div className={isOrder ? 'purchase-order-layout' : undefined}>
       <div>
       {isOrder && <>
@@ -318,7 +329,7 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       <div className="purchase-footer"><label className="check-row"><input type="checkbox" checked={fullPayment} onChange={event => setFullPayment(event.target.checked)} />Full payment</label><label>Payment method<select aria-label="Purchase payment method" value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as typeof paymentMethod)}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></label><label>Amount paid ₹<input type="number" min="0" max={total} step=".01" value={paidNow} disabled={fullPayment} onChange={e => setAmountPaid(Number(e.target.value))} /></label><div><small>Total stock cost</small><strong>{money(total)}</strong><small>Supplier balance {money(Math.max(0, total - paidNow))}</small></div></div>
       </div>
       </div>
-    </fieldset>{error && <p ref={errorBox} className="error-banner purchase-error" role="alert">{error}</p>}<button className="button primary" disabled={busy || !lines.length}>{busy ? 'Saving…' : uncertain ? 'Retry saved purchase' : mode === 'order' ? 'Create purchase order' : 'Receive stock & create items'}</button></form>
+    </fieldset>{error && <p ref={errorBox} className="error-banner purchase-error" role="alert">{error}</p>}<button className="button primary" disabled={busy || !lines.length} onClick={() => setError('')}>{busy ? 'Saving…' : uncertain ? 'Retry saved purchase' : mode === 'order' ? 'Create purchase order' : 'Receive stock & create items'}</button></form>
     {addingSupplier && <AddSupplierDialog onClose={() => setAddingSupplier(false)} onCreated={supplier => { setCreatedSuppliers(old => [...old, supplier]); setSupplierId(supplier.id); setSupplierAddress(''); setNotice(`Supplier ${supplier.name} added and selected.`); onSuppliersChanged?.(); }} />}
     {printItems && (
       <BarcodePrintModal
