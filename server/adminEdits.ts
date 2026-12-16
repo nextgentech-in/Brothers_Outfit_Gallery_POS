@@ -396,3 +396,62 @@ adminEditsRouter.post('/purchase-orders/delete', async (req, res) => {
     }));
   } catch (e) { fail(res, e); }
 });
+
+/**
+ * Edits a purchase order's or stock receipt's details: supplier bill / reference, invoice date, supplier address
+ * and whether rates include tax. The PO and its receipt are kept in step, and the reference stays unique per supplier.
+ */
+adminEditsRouter.post('/purchases/details', async (req, res) => {
+  if (!managerOnly(res)) return;
+  const parsed = z.object({ requestId, orderId: z.string().regex(/^PO-[a-f0-9]{24}$/).optional(), purchaseId: z.string().regex(/^PUR-[a-f0-9]{24}$/).optional(),
+    supplierInvoice: z.string().trim().min(1, 'Enter the supplier bill / reference.').max(80), supplierInvoiceDate: z.union([z.iso.date(), z.literal('')]),
+    supplierAddress: z.string().trim().max(500), includesTax: z.boolean() }).strict()
+    .refine(v => Boolean(v.orderId) !== Boolean(v.purchaseId), 'Select one purchase order or receipt.').safeParse(req.body);
+  if (!parsed.success) { res.status(422).json({ error: parsed.error.issues[0]?.message || 'Check the purchase details.' }); return; }
+  try {
+    const db = firebase().db, input = parsed.data;
+    res.json(await idempotent(db, 'purchase_details', input.requestId, input, async tx => {
+      let orderRef = input.orderId ? db.collection('erp_purchaseOrders').doc(input.orderId) : null;
+      let order = orderRef ? (await tx.get(orderRef)).data() : undefined;
+      if (orderRef && !order) reject('Purchase order not found.', 404);
+      const purchaseId = input.purchaseId || String(order?.purchaseId || '');
+      const purchaseRef = purchaseId ? db.collection('erp_purchases').doc(purchaseId) : null;
+      const purchase = purchaseRef ? (await tx.get(purchaseRef)).data() : undefined;
+      if (input.purchaseId && !purchase) reject('Stock receipt not found.', 404);
+      if (!orderRef && purchaseId) {
+        const linked = await tx.get(db.collection('erp_purchaseOrders').where('purchaseId', '==', purchaseId));
+        if (linked.docs[0]) { orderRef = linked.docs[0].ref; order = linked.docs[0].data(); }
+      }
+      const current = (order ?? purchase)!;
+      const supplierId = String(current.supplierId || '');
+      const oldKey = hash(`${supplierId}:${String(current.supplierInvoice || '').toLowerCase()}`);
+      const newKey = hash(`${supplierId}:${input.supplierInvoice.toLowerCase()}`);
+      const keyRefs = (key: string) => [db.collection('erp_purchaseOrderKeys').doc(key), db.collection('erp_supplierInvoiceKeys').doc(key)];
+      const oldKeys = await tx.getAll(...keyRefs(oldKey));
+      if (newKey !== oldKey && (await tx.getAll(...keyRefs(newKey))).some(s => s.exists))
+        reject(`This supplier already has a purchase order or receipt with reference ${input.supplierInvoice}.`, 409);
+
+      const details = { supplierInvoice: input.supplierInvoice,
+        supplierInvoiceDate: input.supplierInvoiceDate || FieldValue.delete(), supplierAddress: input.supplierAddress || FieldValue.delete(),
+        includesTax: input.includesTax, updatedAt: FieldValue.serverTimestamp() };
+      // Move the uniqueness keys to the new reference.
+      oldKeys.forEach((snap, i) => {
+        if (!snap.exists) return;
+        const data = { ...snap.data(), invoice: input.supplierInvoice, supplierInvoice: input.supplierInvoice };
+        if (!snap.data()?.invoice) delete (data as DocumentData).invoice;
+        if (!snap.data()?.supplierInvoice) delete (data as DocumentData).supplierInvoice;
+        if (newKey === oldKey) tx.update(snap.ref, data);
+        else { tx.delete(snap.ref); tx.create(keyRefs(newKey)[i], data); }
+      });
+      if (orderRef) tx.update(orderRef, details);
+      if (purchaseRef) tx.update(purchaseRef, details);
+      const pick = (d?: DocumentData) => d && { supplierInvoice: d.supplierInvoice ?? null, supplierInvoiceDate: d.supplierInvoiceDate ?? null,
+        supplierAddress: d.supplierAddress ?? null, includesTax: d.includesTax ?? null };
+      tx.create(db.collection('erp_auditLog').doc(hash(`purchase_details:${input.requestId}`)), { actor: actor(res),
+        target: orderRef ? `erp_purchaseOrders/${orderRef.id}` : `erp_purchases/${purchaseId}`, action: 'purchase_details_edited',
+        before: pick(current), after: { supplierInvoice: input.supplierInvoice, supplierInvoiceDate: input.supplierInvoiceDate || null,
+          supplierAddress: input.supplierAddress || null, includesTax: input.includesTax }, createdAt: FieldValue.serverTimestamp() });
+      return { updated: true, orderId: orderRef?.id ?? null, purchaseId: purchaseId || null, supplierInvoice: input.supplierInvoice };
+    }));
+  } catch (e) { fail(res, e); }
+});

@@ -92,3 +92,35 @@ test('a never-received legacy order is simply removed', async () => {
   const d = await post('/purchase-orders/delete', { requestId: 'po-delete-00030', orderId: 'PO-bbbbbbbbbbbbbbbbbbbbbbbb' });
   assert.equal(d.status, 200, JSON.stringify(d.body)); assert.equal(records.get('erp_purchaseOrders/PO-bbbbbbbbbbbbbbbbbbbbbbbb'), undefined);
 });
+
+test('editing purchase details updates the PO and its receipt and keeps references unique', async () => {
+  const r = await post('/purchases/receive', { requestId: 'po-details-00001', supplierId: 'sup-1', supplierInvoice: 'BILL-1', mode: 'order',
+    supplierInvoiceDate: '2026-11-21', supplierAddress: 'Old road', lines: [{ productId: 'kurta', sku: 'KU-M', quantity: 1, unitCost: 200 }] });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const other = await post('/purchases/receive', { requestId: 'po-details-00002', supplierId: 'sup-1', supplierInvoice: 'BILL-2', mode: 'order',
+    lines: [{ productId: 'kurta', sku: 'KU-M', quantity: 1, unitCost: 200 }] });
+  assert.equal(other.status, 201, JSON.stringify(other.body));
+  const edit = { requestId: 'po-details-00003', orderId: r.body.orderId, supplierInvoice: 'BILL-1A', supplierInvoiceDate: '2026-11-25', supplierAddress: '', includesTax: true };
+  assert.equal((await post('/purchases/details', edit, 'cashier')).status, 403);
+  const e = await post('/purchases/details', edit);
+  assert.equal(e.status, 200, JSON.stringify(e.body));
+  for (const doc of [records.get(`erp_purchaseOrders/${r.body.orderId}`)!, records.get(`erp_purchases/${r.body.purchaseId}`)!]) {
+    assert.equal(doc.supplierInvoice, 'BILL-1A'); assert.equal(doc.supplierInvoiceDate, '2026-11-25');
+    assert.equal(doc.supplierAddress, undefined); assert.equal(doc.includesTax, true);
+  }
+  // The old reference is free again; the new one is taken.
+  const reuse = await post('/purchases/receive', { requestId: 'po-details-00004', supplierId: 'sup-1', supplierInvoice: 'BILL-1', mode: 'order',
+    lines: [{ productId: 'kurta', sku: 'KU-M', quantity: 1, unitCost: 200 }] });
+  assert.equal(reuse.status, 201, JSON.stringify(reuse.body));
+  const clash = await post('/purchases/details', { ...edit, requestId: 'po-details-00005', purchaseId: other.body.purchaseId, orderId: undefined });
+  assert.equal(clash.status, 409); assert.match(clash.body.error, /BILL-1A/);
+  // Editing by receipt id finds the linked PO too.
+  const byReceipt = await post('/purchases/details', { ...edit, requestId: 'po-details-00006', orderId: undefined, purchaseId: other.body.purchaseId, supplierInvoice: 'BILL-2B' });
+  assert.equal(byReceipt.status, 200, JSON.stringify(byReceipt.body));
+  assert.equal(records.get(`erp_purchaseOrders/${other.body.orderId}`)!.supplierInvoice, 'BILL-2B');
+  // Deleting after a reference change still frees the new reference.
+  assert.equal((await post('/purchase-orders/delete', { requestId: 'po-details-00007', orderId: r.body.orderId })).status, 200);
+  const reuseNew = await post('/purchases/receive', { requestId: 'po-details-00008', supplierId: 'sup-1', supplierInvoice: 'BILL-1A', mode: 'order',
+    lines: [{ productId: 'kurta', sku: 'KU-M', quantity: 1, unitCost: 200 }] });
+  assert.equal(reuseNew.status, 201, JSON.stringify(reuseNew.body));
+});

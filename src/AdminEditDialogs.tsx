@@ -10,7 +10,7 @@ type CatalogVariant = { sku: string; barcode?: string; size?: string; color?: st
 export type CatalogProduct = { id: string; name: string; sku: string; productNumber?: number; barcode?: string; price?: number; mrp?: number; costPrice?: number;
   stock: number; brand?: string; design?: string; fabric?: string; category?: string; variants: CatalogVariant[] };
 type RecordLine = { productId?: string; sku?: string; name?: string; quantity?: number; unitCost?: number; salePrice?: number; mrp?: number; newItem?: PurchaseLine['newItem'] };
-export type EditablePurchase = { id: string; supplierName: string; supplierInvoice: string; total?: number; lines?: RecordLine[] };
+export type EditablePurchase = { id: string; orderId?: string; supplierName: string; supplierInvoice: string; supplierInvoiceDate?: string; supplierAddress?: string; includesTax?: boolean; total?: number; lines?: RecordLine[] };
 
 /** Dialog with a fixed header (and optional fixed `top`/`footer`); only the middle scrolls. */
 function Modal({ title, subtitle, busy, onClose, children, top, footer, width = 520 }: { title: string; subtitle?: string; busy?: boolean; onClose: () => void; children: ReactNode; top?: ReactNode; footer?: ReactNode; width?: number }) {
@@ -95,6 +95,9 @@ export function PurchaseEditDialog({ kind, record, products, onClose, onSaved }:
     label: l.newItem?.name || l.name || products.find(p => p.id === l.productId)?.name || l.sku || 'Item' })));
   const [search, setSearch] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const command = useRef<{ key: string; requestId: string } | null>(null);
+  const [details, setDetails] = useState({ supplierInvoice: record.supplierInvoice || '', supplierInvoiceDate: record.supplierInvoiceDate || '',
+    supplierAddress: record.supplierAddress || '', includesTax: record.includesTax === true });
+  const initialDetails = useRef(JSON.stringify(details));
   const matches = useMemo(() => {
     const q = search.trim().toLowerCase(); if (!q) return [];
     return products.flatMap(p => (p.variants.length ? p.variants : [{ sku: p.sku, stock: p.stock, price: p.price, mrp: p.mrp, costPrice: p.costPrice }]).map(v => ({ p, v })))
@@ -111,25 +114,42 @@ export function PurchaseEditDialog({ kind, record, products, onClose, onSaved }:
     if (lines.some(l => l.productId === p.id && l.sku === v.sku)) { setError('That item is already on this purchase. Change its quantity instead.'); return; }
     setLines(old => [...old, { rowId: crypto.randomUUID(), label: p.name, productId: p.id, sku: v.sku, quantity: 1, unitCost: v.costPrice ?? p.costPrice ?? 0, salePrice: v.price ?? p.price, mrp: v.mrp ?? p.mrp }]);
   }
+  const payloadFor = (rows: EditLine[]) => rows.map(({ rowId, label, name, ...l }) => kind === 'purchase'
+    ? { productId: l.productId!, sku: l.sku!, quantity: Number(l.quantity), unitCost: Number(l.unitCost || 0),
+        ...(l.salePrice !== undefined ? { salePrice: Number(l.salePrice) } : {}), ...(l.mrp !== undefined ? { mrp: Number(l.mrp) } : {}) }
+    : Object.fromEntries(Object.entries({ ...l, quantity: Number(l.quantity), unitCost: Number(l.unitCost || 0) }).filter(([, v]) => v !== undefined && v !== null)));
+  const initialLines = useRef(JSON.stringify(payloadFor(lines)));
+  const detailsCommand = useRef<{ key: string; requestId: string } | null>(null);
   async function save() {
     setError('');
     if (!lines.length) { setError('Keep at least one item. To cancel everything, return the goods to the supplier instead.'); return; }
     if (lines.some(l => !Number.isInteger(Number(l.quantity)) || Number(l.quantity) < 1)) { setError('Every quantity must be a whole number of at least 1.'); return; }
-    const payloadLines = lines.map(({ rowId, label, name, ...l }) => kind === 'purchase'
-      ? { productId: l.productId!, sku: l.sku!, quantity: Number(l.quantity), unitCost: Number(l.unitCost || 0),
-          ...(l.salePrice !== undefined ? { salePrice: Number(l.salePrice) } : {}), ...(l.mrp !== undefined ? { mrp: Number(l.mrp) } : {}) }
-      : Object.fromEntries(Object.entries({ ...l, quantity: Number(l.quantity), unitCost: Number(l.unitCost || 0) }).filter(([, v]) => v !== undefined && v !== null)));
+    if (!details.supplierInvoice.trim()) { setError('Enter the supplier bill / reference.'); return; }
+    const payloadLines = payloadFor(lines);
     const key = JSON.stringify(payloadLines);
+    const linesChanged = key !== initialLines.current;
+    const detailsPayload = { ...details, supplierInvoice: details.supplierInvoice.trim(), supplierAddress: details.supplierAddress.trim() };
+    const detailsKey = JSON.stringify(detailsPayload);
+    const detailsChanged = detailsKey !== initialDetails.current;
+    if (!linesChanged && !detailsChanged) { onClose(); return; }
     if (command.current?.key !== key) command.current = { key, requestId: crypto.randomUUID() };
+    if (detailsCommand.current?.key !== detailsKey) detailsCommand.current = { key: detailsKey, requestId: crypto.randomUUID() };
     setBusy(true);
     try {
-      if (kind === 'purchase') {
-        const r = await writeAdmin<{ total: number; payable: number; stockChanges: number }>('purchases/update', { requestId: command.current.requestId, purchaseId: record.id, lines: payloadLines });
-        onSaved(`Receipt ${record.id} updated: total ${money(r.total)}, payable ${money(r.payable)}, ${r.stockChanges} stock change(s).`);
-      } else {
-        const r = await writeAdmin<{ total: number }>('purchase-orders/update', { requestId: command.current.requestId, orderId: record.id, lines: payloadLines });
-        onSaved(`Purchase order ${record.id} updated: total ${money(r.total)}.`);
+      const done: string[] = [];
+      if (detailsChanged) {
+        await writeAdmin('purchases/details', { requestId: detailsCommand.current.requestId, ...(kind === 'purchase' ? { purchaseId: record.id } : { orderId: record.id }), ...detailsPayload });
+        initialDetails.current = detailsKey;
+        done.push('details saved');
       }
+      if (linesChanged && kind === 'purchase') {
+        const r = await writeAdmin<{ total: number; payable: number; stockChanges: number }>('purchases/update', { requestId: command.current.requestId, purchaseId: record.id, lines: payloadLines });
+        done.push(`total ${money(r.total)}, payable ${money(r.payable)}, ${r.stockChanges} stock change(s)`);
+      } else if (linesChanged) {
+        const r = await writeAdmin<{ total: number }>('purchase-orders/update', { requestId: command.current.requestId, orderId: record.id, lines: payloadLines });
+        done.push(`total ${money(r.total)}`);
+      }
+      onSaved(`${kind === 'purchase' ? `Receipt ${record.orderId ?? record.id}` : `Purchase order ${record.id}`} updated: ${done.join('; ')}.`);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   const fields = [{ field: 'quantity', label: 'Qty', step: 1, min: 1 }, { field: 'unitCost', label: 'Purchase rate ₹', step: .000001, min: 0 },
@@ -165,7 +185,15 @@ export function PurchaseEditDialog({ kind, record, products, onClose, onSaved }:
     </div>
   </>;
   return <Modal width={820} busy={busy} onClose={onClose} title={kind === 'purchase' ? `Edit stock receipt ${record.id}` : `Edit purchase order ${record.id}`}
-    subtitle={`${record.supplierName} · ${record.supplierInvoice}`} top={top} footer={footer}>
+    subtitle={`${record.supplierName} · ${record.supplierInvoice}${record.orderId ? ` · ${record.orderId}` : ''}`} top={top} footer={footer}>
+    <details open className="purchase-edit-details" style={{ marginBottom: 12 }}><summary style={{ fontWeight: 600, cursor: 'pointer' }}>Bill details</summary>
+      <div className="purchase-item-fields" style={{ marginTop: 8 }}>
+        <label>Supplier bill / reference<input required maxLength={80} value={details.supplierInvoice} onChange={e => setDetails(d => ({ ...d, supplierInvoice: e.target.value }))} /></label>
+        <label>Invoice date<input type="date" value={details.supplierInvoiceDate} onChange={e => setDetails(d => ({ ...d, supplierInvoiceDate: e.target.value }))} /></label>
+        <label>Supplier address<textarea maxLength={500} value={details.supplierAddress} onChange={e => setDetails(d => ({ ...d, supplierAddress: e.target.value }))} /></label>
+        <label className="check-row"><input type="checkbox" checked={details.includesTax} onChange={e => setDetails(d => ({ ...d, includesTax: e.target.checked }))} /> Purchase rates include tax</label>
+      </div>
+    </details>
     {lines.map(line => { const details = lineDetails(line); return <article className="purchase-item-card" key={line.rowId}>
       <header><strong>{line.label}
           {details && <span style={{ display: 'block', fontWeight: 600, fontSize: 14, color: 'var(--accent)', marginTop: 2 }}>{details}</span>}
