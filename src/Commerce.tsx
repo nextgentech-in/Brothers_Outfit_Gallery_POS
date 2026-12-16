@@ -439,6 +439,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const [editCustomer, setEditCustomer] = useState<Customer | null>(null);
   const [deleteCustomer, setDeleteCustomer] = useState<Customer | null>(null);
   const [editPurchase, setEditPurchase] = useState<{ kind: 'purchase' | 'order'; record: EditablePurchase } | null>(null);
+  const [deleteOrder, setDeleteOrder] = useState<PurchaseOrder | null>(null);
   const [poPrint, setPoPrint] = useState<{ title: string; items: PrintableItem[] } | null>(null);
   const canManage = role !== 'cashier';
   const printPurchase = (title: string, lines: EditablePurchase['lines']) => {
@@ -1080,6 +1081,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
                           {canManage && order.status === 'ordered' && <button type="button" className="button secondary" style={small} onClick={() => setEditPurchase({ kind: 'order', record: order })}>Edit PO</button>}
                           {canManage && receipt && <button type="button" className="button secondary" style={small} onClick={() => setEditPurchase({ kind: 'purchase', record: { ...receipt, supplierInvoice: `${receipt.supplierInvoice} · ${order.id}` } })}>Edit PO</button>}
                           <button type="button" className="button secondary" style={small} onClick={() => printPurchase(`Print barcodes · ${order.supplierInvoice}`, receipt?.lines ?? order.lines)}><Printer size={13} /> Print barcodes</button>
+                          {canManage && <button type="button" className="button secondary danger-action" style={small} aria-label={`Delete purchase order ${order.id}`} onClick={() => setDeleteOrder(order)}>Delete PO</button>}
                         </div>; })()}
                     </td>
                   </tr>
@@ -1402,6 +1404,23 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     {selectedReceipt && <ReceiptItemsDialog receipt={selectedReceipt} onClose={() => setSelectedReceipt(null)} />}
     {editPurchase && <PurchaseEditDialog kind={editPurchase.kind} record={editPurchase.record} products={products} onClose={() => setEditPurchase(null)} onSaved={message => { setEditPurchase(null); setNotice(message); void load(); }} />}
     {poPrint && <BarcodePrintModal items={poPrint.items} title={poPrint.title} subtitle="Copies pre-filled with the units on this purchase." onClose={() => setPoPrint(null)} />}
+    {deleteOrder && <ConfirmDialog title="Delete purchase order?" confirmLabel="Delete PO and undo" onClose={() => setDeleteOrder(null)}
+      message={<><p style={{ marginTop: 0 }}>Delete <strong>{deleteOrder.id}</strong> from {deleteOrder.supplierName} (ref {deleteOrder.supplierInvoice}, {money(deleteOrder.total)})?</p>
+        {deleteOrder.status === 'ordered' ? <p>This order was never received, so only the order is removed.</p> : <ul style={{ paddingLeft: 18 }}>
+          <li>Removes the {(deleteOrder.lines || []).reduce((n, l) => n + Number(l.quantity || 0), 0)} units it added to stock and puts back the earlier cost price.</li>
+          <li>Restores the earlier sale price and MRP where this order changed them and nobody has changed them since.</li>
+          <li>Deletes new items this order created, and removes the payment recorded when it was created.</li>
+          <li>Any later payment or supplier credit used on it becomes credit with the supplier.</li>
+          <li>The supplier reference can be used again.</li>
+        </ul>}
+        <p>It cannot be deleted if its items are already sold or returned to the supplier. This cannot be undone.</p></>}
+      onConfirm={async () => {
+        const r = await send<{ unitsRemoved: number; productsDeleted: number; pricesRestored: number; paymentRemoved: number; supplierCredit: number }>('purchase-orders/delete', { requestId: requestId(), orderId: deleteOrder.id });
+        setNotice([`Purchase order ${deleteOrder.id} deleted.`, r.unitsRemoved ? `${r.unitsRemoved} units removed from stock.` : '', r.productsDeleted ? `${r.productsDeleted} new item(s) deleted.` : '',
+          r.pricesRestored ? `${r.pricesRestored} price(s) restored.` : '', r.paymentRemoved ? `Payment of ${money(r.paymentRemoved)} removed.` : '',
+          r.supplierCredit ? `${money(r.supplierCredit)} added as supplier credit.` : ''].filter(Boolean).join(' '));
+        await load();
+      }} />}
     {tab === 'customers' && deleteCustomer && <ConfirmDialog title="Delete customer?" confirmLabel="Delete customer" onClose={() => setDeleteCustomer(null)}
       message={<><p style={{ marginTop: 0 }}>Delete <strong>{deleteCustomer.fullName || 'this customer'}</strong>{deleteCustomer.phone ? ` (${deleteCustomer.phone})` : ''} from the POS customer list?</p><p>Their past bills stay in bill history. Customers who still owe udhar cannot be deleted.{deleteCustomer.sources?.includes('website') ? ' Their website account is not affected.' : ''}</p></>}
       onConfirm={async () => { await send('customers/delete', { requestId: requestId(), customerKey: deleteCustomer.customerKey }); setNotice(`${deleteCustomer.fullName || 'Customer'} deleted.`); await load(); }} />}

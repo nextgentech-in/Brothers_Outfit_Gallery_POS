@@ -56,8 +56,9 @@ async function receive(db: Firestore, tx: Transaction, input: PurchaseInput) {
     const target = variant || product!;
     const oldStock = Number(target.stock ?? target.quantity ?? 0);
     const costPrice = Math.round((cash(Number(target.costPrice ?? product!.costPrice ?? 0)) * oldStock + lineValuePaise(line.unitCost, line.quantity)) / (oldStock + line.quantity)) / 100;
-    const selling = line.salePrice ?? Number(target.price ?? target.salePrice ?? product!.salePrice ?? product!.price);
-    const mrp = line.mrp ?? Number(target.mrp ?? product!.mrp);
+    const previousSalePrice = Number(target.price ?? target.salePrice ?? product!.salePrice ?? product!.price), previousMrp = Number(target.mrp ?? product!.mrp);
+    const selling = line.salePrice ?? previousSalePrice;
+    const mrp = line.mrp ?? previousMrp;
     if (!(selling > 0 && mrp >= selling)) reject('Every received item needs a positive sale price no higher than its MRP.');
     const changed = changeStock(product!, sku, line.quantity).product;
     if (variant) changed.variants = changed.variants!.map(v => v.sku === sku ? { ...v, costPrice, cost_price:costPrice, purchasePrice:costPrice, purchase_price:costPrice, price: selling, salePrice: selling, mrp } : v);
@@ -65,7 +66,9 @@ async function receive(db: Firestore, tx: Transaction, input: PurchaseInput) {
     if (changed.variants?.length === 1) Object.assign(changed, { costPrice, cost_price:costPrice, purchasePrice:costPrice, purchase_price:costPrice, price: selling, salePrice: selling, mrp, compareAtPrice:mrp });
     products.set(productId, changed); touched.add(productId);
     const lineTotal = lineValuePaise(line.unitCost, line.quantity); total += lineTotal;
-    lines.push({ productId, productNumber: product!.productNumber ?? null, barcode: variant?.barcode || product!.barcode || '', sku, name: product!.name, quantity: line.quantity, unitCost: line.unitCost, salePrice: selling, mrp, stockValue: lineTotal / 100 });
+    lines.push({ productId, productNumber: product!.productNumber ?? null, barcode: variant?.barcode || product!.barcode || '', sku, name: product!.name, quantity: line.quantity, unitCost: line.unitCost, salePrice: selling, mrp, stockValue: lineTotal / 100,
+      // Kept so deleting the order can restore the price this receipt replaced.
+      ...(!line.newItem && previousSalePrice > 0 && previousMrp > 0 ? { previousSalePrice, previousMrp } : {}) });
     movements.push({ movementId: `${purchaseId}_${index}`, productId, sku, deltaChange: line.quantity, stockAfter: oldStock + line.quantity, reason: 'purchase', source: 'admin', supplierId: input.supplierId, purchaseId, createdAt: FieldValue.serverTimestamp() });
   }
   const amountPaid = input.fullPayment ? total / 100 : input.amountPaid;
