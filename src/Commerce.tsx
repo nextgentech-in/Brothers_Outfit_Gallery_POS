@@ -1079,7 +1079,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
                       {(() => { const receipt = order.purchaseId ? purchases.find(p => p.id === order.purchaseId) : undefined; const small = { minHeight: 30, padding: '4px 10px', fontSize: 11 };
                         return <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
                           {canManage && order.status === 'ordered' && <button type="button" className="button secondary" style={small} onClick={() => setEditPurchase({ kind: 'order', record: order })}>Edit PO</button>}
-                          {canManage && receipt && <button type="button" className="button secondary" style={small} onClick={() => setEditPurchase({ kind: 'purchase', record: { ...receipt, supplierInvoice: `${receipt.supplierInvoice} · ${order.id}` } })}>Edit PO</button>}
+                          {canManage && receipt && <button type="button" className="button secondary" style={small} onClick={() => setEditPurchase({ kind: 'purchase', record: { ...receipt, orderId: order.id } })}>Edit PO</button>}
                           <button type="button" className="button secondary" style={small} onClick={() => printPurchase(`Print barcodes · ${order.supplierInvoice}`, receipt?.lines ?? order.lines)}><Printer size={13} /> Print barcodes</button>
                           {canManage && <button type="button" className="button secondary danger-action" style={small} aria-label={`Delete purchase order ${order.id}`} onClick={() => setDeleteOrder(order)}>Delete PO</button>}
                         </div>; })()}
