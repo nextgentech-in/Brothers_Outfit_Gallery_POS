@@ -7,8 +7,8 @@ import { idempotent } from './transactions.js';
 import { changeStock } from './commerce.js';
 import { appendCreditEntry, readCreditState } from './creditLedger.js';
 import { readRewardBalance, writeRewardBalance } from './rewards.js';
-import { deleteCostFields, extractCosts, mergeCosts, readCostsTx, stripCosts, writeCosts } from './productCosts.js';
-import { MAX_PURCHASE_LINES, purchaseLineSchema } from '../shared/purchases.js';
+import { costRef, deleteCostFields, extractCosts, mergeCosts, readCostsTx, stripCosts, writeCosts } from './productCosts.js';
+import { MAX_PURCHASE_LINES, lineValuePaise, purchaseLineSchema, purchaseRate, roundRate } from '../shared/purchases.js';
 
 // Owner/manager corrections: delete customers and bills, edit purchases.
 // Every stock, coin and credit change happens inside one Firestore transaction.
@@ -35,11 +35,11 @@ const actor = (res: Response) => res.locals.owner?.uid || 'pin-owner';
 /** Weighted purchase rate after replacing one receipt line (oldQty @ oldUnit) with newQty @ newUnit. */
 export function reweightCost(currentCost: number, currentStock: number, oldQty: number, oldUnit: number, newQty: number, newUnit: number) {
   const baseStock = currentStock - oldQty;
-  const baseValue = paise(currentCost) * currentStock - paise(oldUnit) * oldQty;
+  const baseValue = paise(currentCost) * currentStock - lineValuePaise(oldUnit, oldQty);
   if (baseStock <= 0) return newQty > 0 ? paise(newUnit) / 100 : currentCost;
   const baseCost = Math.max(0, baseValue / baseStock);
   if (newQty <= 0) return Math.round(baseCost) / 100;
-  return Math.round((baseCost * baseStock + paise(newUnit) * newQty) / (baseStock + newQty)) / 100;
+  return Math.round((baseCost * baseStock + lineValuePaise(newUnit, newQty)) / (baseStock + newQty)) / 100;
 }
 
 /** Coins to take back so the customer's balance never goes below zero. */
@@ -157,7 +157,7 @@ adminEditsRouter.post('/invoices/delete', async (req, res) => {
   } catch (e) { fail(res, e); }
 });
 
-const editLineSchema = z.object({ productId: docId, sku: docId, quantity: z.number().int().min(1).max(10_000), unitCost: money,
+const editLineSchema = z.object({ productId: docId, sku: docId, quantity: z.number().int().min(1).max(10_000), unitCost: purchaseRate,
   salePrice: money.optional(), mrp: money.optional() }).strict();
 adminEditsRouter.post('/purchases/update', async (req, res) => {
   if (!managerOnly(res)) return;
@@ -181,7 +181,7 @@ adminEditsRouter.post('/purchases/update', async (req, res) => {
       for (const line of oldLines) {
         const prev = oldByKey.get(key(line));
         oldByKey.set(key(line), prev ? { ...prev, quantity: Number(prev.quantity) + Number(line.quantity),
-          unitCost: (paise(prev.unitCost) * Number(prev.quantity) + paise(line.unitCost) * Number(line.quantity)) / (Number(prev.quantity) + Number(line.quantity)) / 100 } : line);
+          unitCost: roundRate((Number(prev.unitCost || 0) * Number(prev.quantity) + Number(line.unitCost || 0) * Number(line.quantity)) / (Number(prev.quantity) + Number(line.quantity))) } : line);
       }
       const newByKey = new Map(input.lines.map(l => [key(l), l]));
       const productIds = [...new Set([...oldByKey.values(), ...input.lines].map(l => String(l.productId)))].sort();
@@ -222,9 +222,10 @@ adminEditsRouter.post('/purchases/update', async (req, res) => {
         if (!variant || product.variants?.length === 1) product = { ...product, ...priceFields, ...(after ? { compareAtPrice: mrp } : {}) };
         working.set(productId, product);
         if (after) {
-          const lineTotal = paise(after.unitCost) * after.quantity; total += lineTotal;
+          const lineTotal = lineValuePaise(after.unitCost, after.quantity); total += lineTotal;
           lines.push({ productId, productNumber: product.productNumber ?? null, barcode: variant?.barcode || product.barcode || '', sku,
-            name: product.name, quantity: after.quantity, unitCost: after.unitCost, salePrice: selling, mrp, stockValue: lineTotal / 100 });
+            name: product.name, quantity: after.quantity, unitCost: after.unitCost, salePrice: selling, mrp, stockValue: lineTotal / 100,
+            ...(before?.previousSalePrice !== undefined ? { previousSalePrice: before.previousSalePrice, previousMrp: before.previousMrp } : {}) });
         }
       }
       const settled = paise(purchase.total) - paise(purchase.payable);
@@ -262,12 +263,136 @@ adminEditsRouter.post('/purchase-orders/update', async (req, res) => {
       const ref = db.collection('erp_purchaseOrders').doc(input.orderId), snap = await tx.get(ref);
       if (!snap.exists) reject('Purchase order not found.', 404);
       if (snap.data()?.status !== 'ordered') reject('This order is already received. Edit its stock receipt instead.', 409);
-      const total = input.lines.reduce((sum, l) => sum + paise(l.unitCost) * l.quantity, 0) / 100;
+      const total = input.lines.reduce((sum, l) => sum + lineValuePaise(l.unitCost, l.quantity), 0) / 100;
       tx.update(ref, { lines: input.lines, total, updatedAt: FieldValue.serverTimestamp() });
       tx.create(db.collection('erp_auditLog').doc(hash(`purchase_order_update:${input.requestId}`)), { actor: actor(res),
         target: `erp_purchaseOrders/${input.orderId}`, action: 'purchase_order_edited', before: { lines: snap.data()?.lines, total: snap.data()?.total },
         after: { lines: input.lines, total }, createdAt: FieldValue.serverTimestamp() });
       return { orderId: input.orderId, total };
+    }));
+  } catch (e) { fail(res, e); }
+});
+
+/**
+ * Deletes a purchase order and undoes what creating it did: removes the received stock, puts back the
+ * weighted cost and (where nothing changed since) the sale price and MRP, removes the payment made on
+ * creation, deletes items the order itself created, and frees its supplier reference for reuse.
+ * Money later paid or credited against the order becomes supplier credit, since those payments stay on record.
+ */
+adminEditsRouter.post('/purchase-orders/delete', async (req, res) => {
+  if (!managerOnly(res)) return;
+  const parsed = z.object({ requestId, orderId: z.string().regex(/^PO-[a-f0-9]{24}$/) }).strict().safeParse(req.body);
+  if (!parsed.success) { res.status(422).json({ error: 'Select a purchase order to delete.' }); return; }
+  try {
+    const db = firebase().db, input = parsed.data;
+    res.json(await idempotent(db, 'purchase_order_delete', input.requestId, input, async tx => {
+      // Reads first: Firestore transactions allow no reads after the first write.
+      const orderRef = db.collection('erp_purchaseOrders').doc(input.orderId), orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists) reject('Purchase order not found.', 404);
+      const order = orderSnap.data()!;
+      const supplierId = String(order.supplierId || ''), referenceKey = hash(`${supplierId}:${String(order.supplierInvoice || '').toLowerCase()}`);
+      const orderKeyRef = db.collection('erp_purchaseOrderKeys').doc(referenceKey);
+      const purchaseId = String(order.purchaseId || '');
+      const purchaseRef = purchaseId ? db.collection('erp_purchases').doc(purchaseId) : null;
+      const purchaseSnap = purchaseRef ? await tx.get(purchaseRef) : null;
+      if (purchaseRef && !purchaseSnap!.exists) reject('The stock receipt for this order is missing, so it cannot be undone automatically.', 409);
+      const purchase = purchaseSnap?.data();
+      const audit = (extra: DocumentData) => tx.create(db.collection('erp_auditLog').doc(hash(`purchase_order_delete:${input.requestId}`)), {
+        actor: actor(res), target: `erp_purchaseOrders/${input.orderId}`, action: 'purchase_order_deleted', before: { order, purchase: purchase ?? null },
+        ...extra, createdAt: FieldValue.serverTimestamp() });
+      if (!purchase) {
+        // Never received: nothing was stocked or paid.
+        tx.delete(orderRef); tx.delete(orderKeyRef); audit({});
+        return { deleted: true, orderId: input.orderId, unitsRemoved: 0, productsDeleted: 0, pricesRestored: 0, pricesKept: 0, paymentRemoved: 0, supplierCredit: 0 };
+      }
+      if (Object.values((purchase.returnedQuantities || {}) as Record<string, number>).some(q => Number(q) > 0))
+        reject('Items from this order were returned to the supplier, so it cannot be deleted.', 409);
+      const lines = (Array.isArray(purchase.lines) ? purchase.lines : []) as DocumentData[];
+      const productIds = [...new Set(lines.map(l => String(l.productId || '')))].filter(Boolean).sort();
+      if (productIds.length !== new Set(lines.map(l => String(l.productId || ''))).size) reject('A line on this order has no product link, so it cannot be undone automatically.', 409);
+      const productRefs = productIds.map(id => db.collection('products').doc(id));
+      const snaps = productRefs.length ? await tx.getAll(...productRefs) : [];
+      const working = new Map<string, DocumentData>();
+      snaps.forEach((s, i) => { if (!s.exists) reject(`Product ${productIds[i]} no longer exists, so this order cannot be undone.`, 409); working.set(productIds[i], s.data()!); });
+      for (const [productId, record] of await readCostsTx(db, tx, productIds)) working.set(productId, mergeCosts(working.get(productId)!, record));
+      // Items made by a purchase get BOG-PUR- ids; delete one only if this receipt is its whole stock history.
+      const madeByPurchase = productIds.filter(id => id.startsWith('BOG-PUR-'));
+      const histories = await Promise.all(madeByPurchase.map(id => tx.get(db.collection('stockMovements').where('productId', '==', id))));
+      const initialRef = db.collection('erp_supplierPayments').doc(`${purchaseId}-initial`);
+      const accountRef = db.collection('erp_supplierAccounts').doc(supplierId);
+      const [initialSnap, accountSnap] = await tx.getAll(initialRef, accountRef);
+      const creditUsage = await tx.get(db.collection('erp_supplierCreditUsage').where('purchaseId', '==', purchaseId));
+
+      const movements: DocumentData[] = [];
+      let unitsRemoved = 0, pricesRestored = 0, pricesKept = 0;
+      for (const line of lines) {
+        const productId = String(line.productId), sku = String(line.sku || ''), quantity = Number(line.quantity), unitCost = Number(line.unitCost || 0);
+        if (!sku || !Number.isSafeInteger(quantity) || quantity < 1) reject('A line on this order has an invalid SKU or quantity, so it cannot be undone automatically.', 409);
+        let product = working.get(productId)!;
+        const variant = (Array.isArray(product.variants) ? product.variants : []).find((v: DocumentData) => v.sku === sku);
+        const target = variant || product;
+        const stock = Number(target.stock ?? target.quantity ?? 0);
+        const currentCost = Number(target.costPrice ?? product.costPrice ?? 0);
+        let after = 0;
+        try { const changed = changeStock(product, sku, -quantity); product = changed.product; after = changed.after; }
+        catch { reject(`${line.name || sku}: ${quantity} were received but only ${Math.max(0, stock - Number(target.reserved ?? 0))} are unsold in stock, so this order cannot be deleted.`, 409); }
+        const costPrice = reweightCost(currentCost, stock, quantity, unitCost, 0, 0);
+        // Put the old price back only if it is still the price this order set.
+        const prevSale = Number(line.previousSalePrice), prevMrp = Number(line.previousMrp);
+        const nowSale = Number(target.price ?? target.salePrice ?? product.salePrice ?? product.price), nowMrp = Number(target.mrp ?? product.mrp);
+        const restore = prevSale > 0 && prevMrp >= prevSale && nowSale === Number(line.salePrice) && nowMrp === Number(line.mrp)
+          && (prevSale !== nowSale || prevMrp !== nowMrp);
+        if (restore) pricesRestored++; else if (line.previousSalePrice === undefined && !productId.startsWith('BOG-PUR-')) pricesKept++;
+        const fields = { costPrice, cost_price: costPrice, purchasePrice: costPrice, purchase_price: costPrice, ...(restore ? { price: prevSale, salePrice: prevSale, mrp: prevMrp } : {}) };
+        if (variant) product = { ...product, variants: product.variants.map((v: DocumentData) => v.sku === sku ? { ...v, ...fields } : v) };
+        if (!variant || product.variants?.length === 1) product = { ...product, ...fields, ...(restore ? { compareAtPrice: prevMrp } : {}) };
+        working.set(productId, product);
+        unitsRemoved += quantity;
+        movements.push({ productId, sku, deltaChange: -quantity, stockAfter: after });
+      }
+      const toDelete = new Set(madeByPurchase.filter((id, i) => {
+        const p = working.get(id)!;
+        const empty = Number(p.stock ?? p.quantity ?? 0) === 0 && (Array.isArray(p.variants) ? p.variants : []).every((v: DocumentData) => Number(v.stock ?? v.quantity ?? 0) === 0);
+        return empty && histories[i].docs.every(d => d.data().purchaseId === purchaseId);
+      }));
+      const initialPaid = initialSnap.exists ? paise(initialSnap.data()?.amount) : 0;
+      const creditRestored = creditUsage.docs.reduce((n, d) => n + paise(d.data().amount), 0);
+      const laterPaid = Math.max(0, paise(purchase.amountPaid) - initialPaid);
+      const supplierCredit = laterPaid + creditRestored;
+
+      // Writes.
+      for (const ref of productRefs) {
+        const full = working.get(ref.id)!;
+        if (toDelete.has(ref.id)) {
+          tx.delete(ref); tx.delete(costRef(db, ref.id));
+          if (full.slug) tx.delete(db.collection('productSlugMappings').doc(hash(String(full.slug))));
+          const codes = [full.sku, ...(Array.isArray(full.variants) ? full.variants : []).map((v: DocumentData) => v.sku)].filter(Boolean).map(String);
+          for (const code of new Set(codes)) {
+            tx.delete(db.collection('productSkuMappings').doc(hash(code.toLowerCase())));
+            tx.delete(db.collection('erp_productCosts').doc(hash(`${ref.id}:${code}`)));
+          }
+        } else {
+          writeCosts(db, tx, ref.id, extractCosts(full));
+          tx.update(ref, { ...stripCosts(full), ...deleteCostFields(), updatedAt: FieldValue.serverTimestamp() });
+        }
+      }
+      movements.forEach((m, i) => {
+        const movementId = `${purchaseId}_delete_${hash(input.requestId).slice(0, 16)}_${i}`;
+        tx.create(db.collection('stockMovements').doc(movementId), { movementId, ...m, reason: 'purchase_deleted', source: 'admin',
+          supplierId, purchaseId, orderId: input.orderId, createdAt: FieldValue.serverTimestamp() });
+      });
+      if (initialSnap.exists) tx.delete(initialRef);
+      for (const d of creditUsage.docs) tx.delete(d.ref);
+      if (supplierCredit > 0) tx.set(accountRef, { availableCredit: (paise(accountSnap.data()?.availableCredit) + supplierCredit) / 100,
+        revision: Number(accountSnap.data()?.revision || 0) + 1, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      tx.delete(db.collection('erp_supplierInvoiceKeys').doc(referenceKey));
+      tx.delete(orderKeyRef);
+      tx.delete(purchaseRef!);
+      tx.delete(orderRef);
+      const result = { deleted: true, orderId: input.orderId, unitsRemoved, productsDeleted: toDelete.size, pricesRestored, pricesKept,
+        paymentRemoved: initialPaid / 100, supplierCredit: supplierCredit / 100 };
+      audit({ result });
+      return result;
     }));
   } catch (e) { fail(res, e); }
 });

@@ -1,7 +1,7 @@
 import { purchaseCsv } from '../shared/purchaseCsv';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Search, Trash2, Printer, Plus, Minus } from 'lucide-react';
-import { purchaseSchema, type PurchaseInput, type PurchaseLine } from '../shared/purchases';
+import { lineValuePaise, purchaseSchema, roundRate, type PurchaseInput, type PurchaseLine } from '../shared/purchases';
 import { BarcodePrintModal, type PrintableItem } from './BarcodePrintModal';
 import { AddSupplierDialog } from './AddSupplierDialog';
 export type { PurchaseInput };
@@ -12,6 +12,10 @@ type Variant = Product['variants'][number];
 const variantsOf = (product: Product): Variant[] => product.variants.length ? product.variants
   : [{ sku: product.sku, stock: product.stock, price: product.price, costPrice: product.costPrice, mrp: product.mrp, barcode: product.barcode }];
 const variantName = (variant?: Variant) => [variant?.size || 'Free size', variant?.color].filter(Boolean).join(' · ');
+// Stored prices can carry more decimals than the form accepts (sale price and MRP: paise; rate: six places), so round when filling a line.
+const paise = (n?: number) => n === undefined || !Number.isFinite(n) ? undefined : Math.round(n * 100) / 100;
+const rateOf = (n?: number) => n === undefined || !Number.isFinite(n) ? 0 : roundRate(n);
+const rateText = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
 const money = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive, mode = 'receive', onSuppliersChanged }: {
   products: Product[];
@@ -108,10 +112,10 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       const existing = previous.find(line => line.productId === product.id && line.sku === variant.sku);
       if (count === 0) return previous.filter(line => line !== existing);
       if (existing) return previous.map(line => line === existing ? { ...line, quantity: count } : line);
-      const rate = variant.price ?? product.price;
-      const mrp = variant.mrp ?? product.mrp ?? rate;
+      const rate = paise(variant.price ?? product.price);
+      const mrp = paise(variant.mrp ?? product.mrp) ?? rate;
       return [...previous, { rowId: crypto.randomUUID(), label: product.name, productId: product.id, sku: variant.sku, quantity: count,
-        unitCost: variant.costPrice ?? product.costPrice ?? 0, ...(rate && mrp && rate <= mrp ? { salePrice: rate, mrp } : {}) }];
+        unitCost: rateOf(variant.costPrice ?? product.costPrice), ...(rate && mrp && rate <= mrp ? { salePrice: rate, mrp } : {}) }];
     });
   }
   function removeSize(product: Product, variant: Variant) {
@@ -131,18 +135,18 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
     return ids.map(id => products.find(product => product.id === id)).filter((product): product is Product => Boolean(product));
   }, [cartProductIds, lines, products]);
   const looseLines = lines.filter(line => line.newItem || !line.productId || !products.some(product => product.id === line.productId));
-  const total = lines.reduce((sum, line) => sum + Math.round(line.unitCost * 100) * line.quantity, 0) / 100;
+  const total = lines.reduce((sum, line) => sum + lineValuePaise(line.unitCost, line.quantity), 0) / 100;
   const paidNow = fullPayment ? total : amountPaid;
   const patch = (rowId: string, values: Partial<Line>) => setLines(old => old.map(line => line.rowId === rowId ? { ...line, ...values } : line));
   function add(product: Product, variant: Product['variants'][number], count = 1) {
-    const rate = variant.price ?? product.price;
-    const mrp = variant.mrp ?? product.mrp ?? rate;
+    const rate = paise(variant.price ?? product.price);
+    const mrp = paise(variant.mrp ?? product.mrp) ?? rate;
     setLines(previous => {
       const existing = previous.find(line => line.productId === product.id && line.sku === variant.sku);
       if (existing) return previous.map(line => line.rowId === existing.rowId ? { ...line, quantity: line.quantity + count } : line);
       return [...previous, {
         rowId: crypto.randomUUID(), label: product.name, productId: product.id, sku: variant.sku,
-        quantity: count, unitCost: variant.costPrice ?? product.costPrice ?? 0,
+        quantity: count, unitCost: rateOf(variant.costPrice ?? product.costPrice),
         ...(rate && mrp && rate <= mrp ? { salePrice: rate, mrp } : {})
       }];
     });
@@ -156,7 +160,11 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       const parsed = purchaseSchema.safeParse({ requestId: crypto.randomUUID(), supplierId, supplierInvoice,
         ...(isOrder ? { supplierInvoiceDate: supplierInvoiceDate || undefined, includesTax, supplierAddress } : {}),
         amountPaid: paidNow, fullPayment, paymentMethod, mode, lines: lines.map(({ label, rowId, ...line }) => line) });
-      if (!parsed.success) { setError(parsed.error.issues[0].message); return; }
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0], [, row] = issue.path;
+        const line = issue.path[0] === 'lines' && typeof row === 'number' ? lines[row] : undefined;
+        setError(line ? `${line.label} (${line.sku}): ${issue.message}` : issue.message); return;
+      }
       if (paidNow > total) { setError('Amount paid exceeds total.'); return; }
       command.current = parsed.data;
     }
@@ -221,7 +229,12 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
         )}
       </div>
     )}
-    <form onSubmit={event => void submit(event)}><fieldset disabled={busy || uncertain} className="purchase-fieldset">
+    <form onSubmit={event => void submit(event)} onInvalidCapture={event => {
+      // The browser blocks the save when a field is invalid; name that field here so the reason is never hidden.
+      const field = event.target as HTMLInputElement;
+      const message = `${field.getAttribute('aria-label') || field.closest('label')?.textContent?.trim() || 'A field'}: ${field.validationMessage}`;
+      setError(previous => previous || message);
+    }}><fieldset disabled={busy || uncertain} className="purchase-fieldset">
       <div className={isOrder ? 'purchase-order-layout' : undefined}>
       <div>
       {isOrder && <>
@@ -273,7 +286,7 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
         const removed = all.filter(variant => !shown.includes(variant));
         const groupLines = lines.filter(line => line.productId === product.id && !line.newItem);
         const units = groupLines.reduce((sum, line) => sum + line.quantity, 0);
-        const cost = groupLines.reduce((sum, line) => sum + Math.round(line.unitCost * 100) * line.quantity, 0) / 100;
+        const cost = groupLines.reduce((sum, line) => sum + lineValuePaise(line.unitCost, line.quantity), 0) / 100;
         return <article className="po-cart-product" key={product.id}>
           <header>
             <div><strong>{product.productNumber ? <span className="product-no-badge">#{product.productNumber}</span> : null}{product.name}</strong>
@@ -294,10 +307,10 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
                   <button type="button" aria-label={`More ${name}`} onClick={() => setSizeQty(product, variant, qty + 1)}><Plus size={14} /></button>
                 </div>
                 {line ? <>
-                  <label className="po-cell"><span>Rate ₹</span><input aria-label={`Purchase rate ${name}`} required type="number" min="0" step=".01" value={line.unitCost} onChange={e => patch(line.rowId, { unitCost: Number(e.target.value) })} /></label>
+                  <label className="po-cell"><span>Rate ₹</span><input aria-label={`Purchase rate ${name}`} required type="number" min="0" step=".000001" value={line.unitCost} onChange={e => patch(line.rowId, { unitCost: Number(e.target.value) })} /></label>
                   <label className="po-cell"><span>Sale ₹</span><input aria-label={`Sale price ${name}`} type="number" min=".01" step=".01" value={line.salePrice ?? ''} onChange={e => patch(line.rowId, { salePrice: e.target.value === '' ? undefined : Number(e.target.value) })} /></label>
                   <label className="po-cell"><span>MRP ₹</span><input aria-label={`MRP ${name}`} type="number" min=".01" step=".01" value={line.mrp ?? ''} onChange={e => patch(line.rowId, { mrp: e.target.value === '' ? undefined : Number(e.target.value) })} /></label>
-                  <span className="po-cart-amount">{money(Math.round(line.unitCost * 100) * line.quantity / 100)}</span>
+                  <span className="po-cart-amount">{money(lineValuePaise(line.unitCost, line.quantity) / 100)}</span>
                 </> : <span className="po-cart-hint">Add quantity to order this size</span>}
                 <button type="button" className="icon-button" aria-label={`Remove size ${name}`} title="Remove this size" onClick={() => removeSize(product, variant)}><Trash2 size={16} /></button>
               </div>;
@@ -309,16 +322,16 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       })}
       {looseLines.map(line => <article className="purchase-item-card" key={line.rowId}><header><strong>{line.newItem ? 'New catalog item' : line.label}</strong><button type="button" className="icon-button" aria-label={`Remove ${line.label}`} onClick={() => setLines(old => old.filter(x => x.rowId !== line.rowId))}><Trash2 size={18} /></button></header>
         {line.newItem && <div className="purchase-item-fields">{(['name','category','brand','design','fabric','size','color'] as const).map(field => <label key={field}>{({ name: 'Item name', category: 'Category', brand: 'Brand', design: 'Design / article', fabric: 'Fabric', size: 'Size', color: 'Colour' })[field]}<input required={['name','category','size','color'].includes(field)} value={line.newItem![field]} maxLength={field === 'name' ? 200 : 80} onChange={e => patch(line.rowId, { newItem: { ...line.newItem!, [field]: e.target.value } })} /></label>)}<label>SKU / barcode base<input required pattern="[A-Za-z0-9_.:-]+" maxLength={100} value={line.sku} onChange={e => patch(line.rowId, { sku: e.target.value })} /></label></div>}
-        <div className="purchase-item-fields">{([{ field: 'quantity', label: 'Quantity', min: 1, step: 1 }, { field: 'unitCost', label: 'Purchase rate ₹', min: 0, step: .01 }, { field: 'salePrice', label: 'Sale price ₹', min: .01, step: .01 }, { field: 'mrp', label: 'MRP ₹', min: .01, step: .01 }] as const).map(({ field, label, min, step }) => <label key={field}>{label}<input required={field === 'quantity' || field === 'unitCost' || Boolean(line.newItem)} type="number"
+        <div className="purchase-item-fields">{([{ field: 'quantity', label: 'Quantity', min: 1, step: 1 }, { field: 'unitCost', label: 'Purchase rate ₹', min: 0, step: .000001 }, { field: 'salePrice', label: 'Sale price ₹', min: .01, step: .01 }, { field: 'mrp', label: 'MRP ₹', min: .01, step: .01 }] as const).map(({ field, label, min, step }) => <label key={field}>{label}<input required={field === 'quantity' || field === 'unitCost' || Boolean(line.newItem)} type="number"
           min={min} step={step} value={line[field] ?? ''} onChange={e => patch(line.rowId, {
             [field]: e.target.value === '' && (field === 'salePrice' || field === 'mrp') ? undefined : Number(e.target.value)
           })} /></label>)}</div>
         {line.newItem && <div className="purchase-item-fields"><label className="check-row"><input type="checkbox" checked={line.newItem.gstEnabled === true} onChange={e => patch(line.rowId, { newItem: { ...line.newItem!, gstEnabled: e.target.checked, gstPercent: e.target.checked ? (line.newItem?.gstPercent || 5) : 0 } })} />Charge GST on this item</label>{line.newItem.gstEnabled && <label>GST %<input type="number" min="0.01" max="100" step="0.01" value={line.newItem.gstPercent || ''} onChange={e => patch(line.rowId, { newItem: { ...line.newItem!, gstPercent: Number(e.target.value) } })} /></label>}</div>}
-        <p><strong>Stock cost: {money(line.unitCost)} × {line.quantity} = {money(Math.round(line.unitCost * 100) * line.quantity / 100)}</strong></p></article>)}
+        <p><strong>Stock cost: {rateText(line.unitCost)} × {line.quantity} = {money(lineValuePaise(line.unitCost, line.quantity) / 100)}</strong></p></article>)}
       <div className="purchase-footer"><label className="check-row"><input type="checkbox" checked={fullPayment} onChange={event => setFullPayment(event.target.checked)} />Full payment</label><label>Payment method<select aria-label="Purchase payment method" value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as typeof paymentMethod)}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></label><label>Amount paid ₹<input type="number" min="0" max={total} step=".01" value={paidNow} disabled={fullPayment} onChange={e => setAmountPaid(Number(e.target.value))} /></label><div><small>Total stock cost</small><strong>{money(total)}</strong><small>Supplier balance {money(Math.max(0, total - paidNow))}</small></div></div>
       </div>
       </div>
-    </fieldset>{error && <p ref={errorBox} className="error-banner purchase-error" role="alert">{error}</p>}<button className="button primary" disabled={busy || !lines.length}>{busy ? 'Saving…' : uncertain ? 'Retry saved purchase' : mode === 'order' ? 'Create purchase order' : 'Receive stock & create items'}</button></form>
+    </fieldset>{error && <p ref={errorBox} className="error-banner purchase-error" role="alert">{error}</p>}<button className="button primary" disabled={busy || !lines.length} onClick={() => setError('')}>{busy ? 'Saving…' : uncertain ? 'Retry saved purchase' : mode === 'order' ? 'Create purchase order' : 'Receive stock & create items'}</button></form>
     {addingSupplier && <AddSupplierDialog onClose={() => setAddingSupplier(false)} onCreated={supplier => { setCreatedSuppliers(old => [...old, supplier]); setSupplierId(supplier.id); setSupplierAddress(''); setNotice(`Supplier ${supplier.name} added and selected.`); onSuppliersChanged?.(); }} />}
     {printItems && (
       <BarcodePrintModal
