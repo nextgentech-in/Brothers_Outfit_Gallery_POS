@@ -3,7 +3,13 @@ import { colorName } from './colors.js';
 const identity = z.string().trim().min(1).max(100).regex(/^[\w.:-]+$/);
 export const MAX_PURCHASE_LINES = 1000;
 const money = z.number().finite().min(0).max(10000000).refine(n => Math.abs(n * 100 - Math.round(n * 100)) < 0.00001, 'Use two decimal places.');
-export const purchaseLineSchema = z.object({ productId: identity.optional(), sku: identity, quantity: z.number().int().min(1).max(10000), unitCost: money,
+// Supplier rates (often worked back from a tax-inclusive price) may carry up to six decimals; amounts paid stay in paise.
+export const RATE_DECIMALS = 6;
+export const roundRate = (n: number) => Number(n.toFixed(RATE_DECIMALS));
+export const purchaseRate = z.number().finite().min(0).max(10000000).refine(n => roundRate(n) === n, `Use at most ${RATE_DECIMALS} decimal places for the purchase rate.`);
+/** Value of a purchase line in paise: rate × quantity, rounded once. */
+export const lineValuePaise = (unitCost: number, quantity: number) => Math.round(Number(unitCost || 0) * Number(quantity || 0) * 100);
+export const purchaseLineSchema = z.object({ productId: identity.optional(), sku: identity, quantity: z.number().int().min(1).max(10000), unitCost: purchaseRate,
   salePrice: money.optional(), mrp: money.optional(),
   newItem: z.object({ name: z.string().trim().min(2).max(200), category: z.string().trim().min(2).max(100).transform(value => value.toUpperCase()),
     brand: z.string().trim().max(100).default(''), design: z.string().trim().max(100).default(''), fabric: z.string().trim().max(100).default(''),

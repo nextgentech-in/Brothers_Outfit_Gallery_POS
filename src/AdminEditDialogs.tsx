@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Search, Trash2 } from 'lucide-react';
 import { writeAdmin } from './adminApi';
 import type { PrintableItem } from './BarcodePrintModal';
-import type { PurchaseLine } from '../shared/purchases';
+import { lineValuePaise, type PurchaseLine } from '../shared/purchases';
 
 const money = (n: unknown) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 type CatalogVariant = { sku: string; barcode?: string; size?: string; color?: string; stock: number; price?: number; mrp?: number; costPrice?: number };
@@ -102,7 +102,7 @@ export function PurchaseEditDialog({ kind, record, products, onClose, onSaved }:
   }, [products, search]);
   const MATCH_LIMIT = 300; // the list scrolls, so show every match; cap only guards against one-letter searches over a huge catalog
   const shownMatches = matches.slice(0, MATCH_LIMIT);
-  const total = lines.reduce((n, l) => n + Math.round(Number(l.unitCost || 0) * 100) * Number(l.quantity || 0), 0) / 100;
+  const total = lines.reduce((n, l) => n + lineValuePaise(Number(l.unitCost || 0), Number(l.quantity || 0)), 0) / 100;
   const patch = (rowId: string, values: Partial<EditLine>) => setLines(old => old.map(l => l.rowId === rowId ? { ...l, ...values } : l));
   // The search is kept after adding, so several sizes/colours of the same product can be added in a row.
   const isAdded = (p: CatalogProduct, v: CatalogVariant) => lines.some(l => l.productId === p.id && l.sku === v.sku);
@@ -132,7 +132,7 @@ export function PurchaseEditDialog({ kind, record, products, onClose, onSaved }:
       }
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  const fields = [{ field: 'quantity', label: 'Qty', step: 1, min: 1 }, { field: 'unitCost', label: 'Purchase rate ₹', step: .01, min: 0 },
+  const fields = [{ field: 'quantity', label: 'Qty', step: 1, min: 1 }, { field: 'unitCost', label: 'Purchase rate ₹', step: .000001, min: 0 },
     { field: 'salePrice', label: 'Sale price ₹', step: .01, min: .01 }, { field: 'mrp', label: 'MRP ₹', step: .01, min: .01 }] as const;
   const lineDetails = (line: EditLine) => {
     const v = products.find(p => p.id === line.productId)?.variants.find(x => x.sku === line.sku);

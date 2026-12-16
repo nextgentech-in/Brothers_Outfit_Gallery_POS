@@ -8,7 +8,7 @@ import { changeStock } from './commerce.js';
 import { appendCreditEntry, readCreditState } from './creditLedger.js';
 import { readRewardBalance, writeRewardBalance } from './rewards.js';
 import { deleteCostFields, extractCosts, mergeCosts, readCostsTx, stripCosts, writeCosts } from './productCosts.js';
-import { MAX_PURCHASE_LINES, purchaseLineSchema } from '../shared/purchases.js';
+import { MAX_PURCHASE_LINES, lineValuePaise, purchaseLineSchema, purchaseRate, roundRate } from '../shared/purchases.js';
 
 // Owner/manager corrections: delete customers and bills, edit purchases.
 // Every stock, coin and credit change happens inside one Firestore transaction.
@@ -35,11 +35,11 @@ const actor = (res: Response) => res.locals.owner?.uid || 'pin-owner';
 /** Weighted purchase rate after replacing one receipt line (oldQty @ oldUnit) with newQty @ newUnit. */
 export function reweightCost(currentCost: number, currentStock: number, oldQty: number, oldUnit: number, newQty: number, newUnit: number) {
   const baseStock = currentStock - oldQty;
-  const baseValue = paise(currentCost) * currentStock - paise(oldUnit) * oldQty;
+  const baseValue = paise(currentCost) * currentStock - lineValuePaise(oldUnit, oldQty);
   if (baseStock <= 0) return newQty > 0 ? paise(newUnit) / 100 : currentCost;
   const baseCost = Math.max(0, baseValue / baseStock);
   if (newQty <= 0) return Math.round(baseCost) / 100;
-  return Math.round((baseCost * baseStock + paise(newUnit) * newQty) / (baseStock + newQty)) / 100;
+  return Math.round((baseCost * baseStock + lineValuePaise(newUnit, newQty)) / (baseStock + newQty)) / 100;
 }
 
 /** Coins to take back so the customer's balance never goes below zero. */
@@ -157,7 +157,7 @@ adminEditsRouter.post('/invoices/delete', async (req, res) => {
   } catch (e) { fail(res, e); }
 });
 
-const editLineSchema = z.object({ productId: docId, sku: docId, quantity: z.number().int().min(1).max(10_000), unitCost: money,
+const editLineSchema = z.object({ productId: docId, sku: docId, quantity: z.number().int().min(1).max(10_000), unitCost: purchaseRate,
   salePrice: money.optional(), mrp: money.optional() }).strict();
 adminEditsRouter.post('/purchases/update', async (req, res) => {
   if (!managerOnly(res)) return;
@@ -181,7 +181,7 @@ adminEditsRouter.post('/purchases/update', async (req, res) => {
       for (const line of oldLines) {
         const prev = oldByKey.get(key(line));
         oldByKey.set(key(line), prev ? { ...prev, quantity: Number(prev.quantity) + Number(line.quantity),
-          unitCost: (paise(prev.unitCost) * Number(prev.quantity) + paise(line.unitCost) * Number(line.quantity)) / (Number(prev.quantity) + Number(line.quantity)) / 100 } : line);
+          unitCost: roundRate((Number(prev.unitCost || 0) * Number(prev.quantity) + Number(line.unitCost || 0) * Number(line.quantity)) / (Number(prev.quantity) + Number(line.quantity))) } : line);
       }
       const newByKey = new Map(input.lines.map(l => [key(l), l]));
       const productIds = [...new Set([...oldByKey.values(), ...input.lines].map(l => String(l.productId)))].sort();
@@ -222,7 +222,7 @@ adminEditsRouter.post('/purchases/update', async (req, res) => {
         if (!variant || product.variants?.length === 1) product = { ...product, ...priceFields, ...(after ? { compareAtPrice: mrp } : {}) };
         working.set(productId, product);
         if (after) {
-          const lineTotal = paise(after.unitCost) * after.quantity; total += lineTotal;
+          const lineTotal = lineValuePaise(after.unitCost, after.quantity); total += lineTotal;
           lines.push({ productId, productNumber: product.productNumber ?? null, barcode: variant?.barcode || product.barcode || '', sku,
             name: product.name, quantity: after.quantity, unitCost: after.unitCost, salePrice: selling, mrp, stockValue: lineTotal / 100 });
         }
@@ -262,7 +262,7 @@ adminEditsRouter.post('/purchase-orders/update', async (req, res) => {
       const ref = db.collection('erp_purchaseOrders').doc(input.orderId), snap = await tx.get(ref);
       if (!snap.exists) reject('Purchase order not found.', 404);
       if (snap.data()?.status !== 'ordered') reject('This order is already received. Edit its stock receipt instead.', 409);
-      const total = input.lines.reduce((sum, l) => sum + paise(l.unitCost) * l.quantity, 0) / 100;
+      const total = input.lines.reduce((sum, l) => sum + lineValuePaise(l.unitCost, l.quantity), 0) / 100;
       tx.update(ref, { lines: input.lines, total, updatedAt: FieldValue.serverTimestamp() });
       tx.create(db.collection('erp_auditLog').doc(hash(`purchase_order_update:${input.requestId}`)), { actor: actor(res),
         target: `erp_purchaseOrders/${input.orderId}`, action: 'purchase_order_edited', before: { lines: snap.data()?.lines, total: snap.data()?.total },

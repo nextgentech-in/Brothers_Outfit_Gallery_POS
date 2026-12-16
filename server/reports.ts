@@ -18,6 +18,7 @@ const reject = (msg: string, status = 422): never => { throw Object.assign(new E
 const fail = (res: any, e: any) => { const client = e?.status >= 400 && e?.status < 500; res.status(client ? e.status : 503).json({ error: client ? e.message : 'Report data currently unavailable.' }); };
 
 import { mergeCosts, readAllCosts } from './productCosts.js';
+import { lineValuePaise } from '../shared/purchases.js';
 export const reportsRouter = Router();
 
 reportsRouter.get('/reports/stock-gst', async (_req, res) => {
@@ -882,7 +883,7 @@ reportsRouter.post('/purchases/return', async (req, res) => {
         }
 
         const unitCost = Number(origLine.unitCost || 0);
-        const lineTotalPaise = paise(unitCost) * line.quantity;
+        const lineTotalPaise = lineValuePaise(unitCost, line.quantity);
         totalReturnPaise += lineTotalPaise;
 
         // Deduct stock

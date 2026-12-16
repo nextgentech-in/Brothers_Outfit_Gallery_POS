@@ -6,7 +6,7 @@ import { firebase } from './firebase.js';
 import { idempotent } from './transactions.js';
 import { changeStock } from './commerce.js';
 import { deleteCostFields, extractCosts, mergeCosts, readCostsTx, stripCosts, writeCosts } from './productCosts.js';
-import { purchaseSchema, type PurchaseInput } from '../shared/purchases.js';
+import { lineValuePaise, purchaseSchema, type PurchaseInput } from '../shared/purchases.js';
 import { colorHex } from '../shared/colors.js';
 import { readProductNumberCounter, writeProductNumberCounter, formatBarcode } from './productNumbering.js';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -55,7 +55,7 @@ async function receive(db: Firestore, tx: Transaction, input: PurchaseInput) {
     const variant = (Array.isArray(product!.variants) ? product!.variants : []).find((v: any) => v.sku === sku);
     const target = variant || product!;
     const oldStock = Number(target.stock ?? target.quantity ?? 0);
-    const costPrice = Math.round((cash(Number(target.costPrice ?? product!.costPrice ?? 0)) * oldStock + cash(line.unitCost) * line.quantity) / (oldStock + line.quantity)) / 100;
+    const costPrice = Math.round((cash(Number(target.costPrice ?? product!.costPrice ?? 0)) * oldStock + lineValuePaise(line.unitCost, line.quantity)) / (oldStock + line.quantity)) / 100;
     const selling = line.salePrice ?? Number(target.price ?? target.salePrice ?? product!.salePrice ?? product!.price);
     const mrp = line.mrp ?? Number(target.mrp ?? product!.mrp);
     if (!(selling > 0 && mrp >= selling)) reject('Every received item needs a positive sale price no higher than its MRP.');
@@ -64,7 +64,7 @@ async function receive(db: Firestore, tx: Transaction, input: PurchaseInput) {
     else Object.assign(changed, { costPrice, cost_price:costPrice, purchasePrice:costPrice, purchase_price:costPrice, price: selling, salePrice: selling, mrp, compareAtPrice:mrp });
     if (changed.variants?.length === 1) Object.assign(changed, { costPrice, cost_price:costPrice, purchasePrice:costPrice, purchase_price:costPrice, price: selling, salePrice: selling, mrp, compareAtPrice:mrp });
     products.set(productId, changed); touched.add(productId);
-    const lineTotal = cash(line.unitCost) * line.quantity; total += lineTotal;
+    const lineTotal = lineValuePaise(line.unitCost, line.quantity); total += lineTotal;
     lines.push({ productId, productNumber: product!.productNumber ?? null, barcode: variant?.barcode || product!.barcode || '', sku, name: product!.name, quantity: line.quantity, unitCost: line.unitCost, salePrice: selling, mrp, stockValue: lineTotal / 100 });
     movements.push({ movementId: `${purchaseId}_${index}`, productId, sku, deltaChange: line.quantity, stockAfter: oldStock + line.quantity, reason: 'purchase', source: 'admin', supplierId: input.supplierId, purchaseId, createdAt: FieldValue.serverTimestamp() });
   }
