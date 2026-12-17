@@ -1,16 +1,17 @@
 import { purchaseCsv } from '../shared/purchaseCsv';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Search, Trash2, Printer, Plus, Minus } from 'lucide-react';
 import { lineValuePaise, purchaseSchema, roundRate, type PurchaseInput, type PurchaseLine } from '../shared/purchases';
 import { BarcodePrintModal, type PrintableItem } from './BarcodePrintModal';
 import { AddSupplierDialog } from './AddSupplierDialog';
 export type { PurchaseInput };
-type Product = { id: string; name: string; sku: string; productNumber?: number; barcode?: string; price?: number; mrp?: number; costPrice?: number; stock: number; variants: { sku: string; barcode?: string; size?: string; color?: string; stock: number; price?: number; mrp?: number; costPrice?: number }[] };
+type Product = { id: string; name: string; sku: string; category?: string; productNumber?: number; barcode?: string; price?: number; mrp?: number; costPrice?: number; stock: number; variants: { sku: string; barcode?: string; size?: string; color?: string; stock: number; price?: number; mrp?: number; costPrice?: number }[] };
 type Supplier = { id: string; name: string; phone?: string; address?: string };
 type Line = PurchaseLine & { label: string; rowId: string };
 type Variant = Product['variants'][number];
 const variantsOf = (product: Product): Variant[] => product.variants.length ? product.variants
   : [{ sku: product.sku, stock: product.stock, price: product.price, costPrice: product.costPrice, mrp: product.mrp, barcode: product.barcode }];
+const totalStock = (product: Product) => variantsOf(product).reduce((sum, variant) => sum + Math.max(0, Number(variant.stock) || 0), 0);
 const variantName = (variant?: Variant) => [variant?.size || 'Free size', variant?.color].filter(Boolean).join(' · ');
 // Stored prices can carry more decimals than the form accepts (sale price and MRP: paise; rate: six places), so round when filling a line.
 const paise = (n?: number) => n === undefined || !Number.isFinite(n) ? undefined : Math.round(n * 100) / 100;
@@ -34,7 +35,7 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
   const [supplierAddress, setSupplierAddress] = useState('');
   const [selectedSku, setSelectedSku] = useState('');
   const [quantity, setQuantity] = useState(1);
-  const [pickedProductId, setPickedProductId] = useState('');
+  const [highlighted, setHighlighted] = useState(0);
   const [cartProductIds, setCartProductIds] = useState<string[]>([]);
   const [hiddenSizes, setHiddenSizes] = useState<Record<string, string[]>>({});
   const [supplierId, setSupplierId] = useState(''), [supplierInvoice, setSupplierInvoice] = useState('');
@@ -87,24 +88,47 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       return `${product.productNumber ? `#${product.productNumber}` : ''} ${product.name} ${variant.sku} ${variant.barcode ?? ''} ${'size' in variant ? variant.size : ''} ${'color' in variant ? variant.color : ''}`.toLowerCase().includes(q);
     }).slice(0, 15);
   }, [products, search, isOrder]);
+  // Every product, zero stock included: a PO is how out-of-stock items get restocked.
   const productMatches = useMemo(() => {
     const raw = search.trim(), q = raw.toLowerCase();
     const cleanNum = raw.replace(/^#/, '').trim();
     const num = /^\d+$/.test(cleanNum) ? parseInt(cleanNum, 10) : null;
-    return products.filter(product => {
-      if (!q) return true;
+    const words = q.split(/\s+/).filter(Boolean);
+    const found = products.filter(product => {
+      if (!words.length) return true;
       if (num !== null && product.productNumber === num) return true;
-      return [product.productNumber ? `#${product.productNumber}` : '', product.name, product.sku, product.barcode ?? '',
+      const text = [product.productNumber ? `#${product.productNumber}` : '', product.name, product.sku, product.barcode ?? '', product.category ?? '',
         ...variantsOf(product).flatMap(variant => [variant.sku, variant.barcode ?? '', variant.size ?? '', variant.color ?? ''])]
-        .join(' ').toLowerCase().includes(q);
-    }).slice(0, 60);
+        .join(' ').toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+    const rank = (product: Product) => num !== null && product.productNumber === num ? 0 : 1;
+    return found.sort((a, b) => rank(a) - rank(b) || (a.productNumber ?? Infinity) - (b.productNumber ?? Infinity) || a.name.localeCompare(b.name));
   }, [products, search]);
-  const picked = products.find(product => product.id === pickedProductId);
-  function addProductToCart() {
-    if (!picked) return;
-    setCartProductIds(old => old.includes(picked.id) ? old : [...old, picked.id]);
-    setHiddenSizes(old => ({ ...old, [picked.id]: [] }));
+  useEffect(() => { setHighlighted(0); }, [search]);
+  function addProductToCart(product: Product | undefined) {
+    if (!product) return;
+    setCartProductIds(old => old.includes(product.id) ? old : [...old, product.id]);
+    setHiddenSizes(old => ({ ...old, [product.id]: [] }));
+    setSearch('');
     refocusSearch();
+  }
+  function onProductSearchKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setHighlighted(index => {
+        const next = Math.max(0, Math.min(productMatches.length - 1, index + step));
+        document.getElementById(`po-product-${next}`)?.scrollIntoView({ block: 'nearest' });
+        return next;
+      });
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      addProductToCart(productMatches[highlighted]);
+    } else if (event.key === 'Escape' && search) {
+      event.preventDefault();
+      setSearch('');
+    }
   }
   function setSizeQty(product: Product, variant: Variant, value: number) {
     const count = Number.isFinite(value) ? Math.max(0, Math.min(10000, Math.floor(value))) : 0;
@@ -203,7 +227,7 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
         setPrintItems(toPrint);
         setLastReceivedPrintItems(toPrint);
       }
-      setUncertain(false); setLines([]); setPickedProductId(''); setCartProductIds([]); setHiddenSizes({}); setSelectedSku(''); setQuantity(1); setSearch(''); setSupplierInvoice(''); setSupplierInvoiceDate(''); setIncludesTax(false); setAmountPaid(0); setFullPayment(false); setNotice(mode === 'order' ? 'Purchase order completed. Stock and supplier payment recorded.' : 'Purchase received. New items, prices and stock saved together.');
+      setUncertain(false); setLines([]); setHighlighted(0); setCartProductIds([]); setHiddenSizes({}); setSelectedSku(''); setQuantity(1); setSearch(''); setSupplierInvoice(''); setSupplierInvoiceDate(''); setIncludesTax(false); setAmountPaid(0); setFullPayment(false); setNotice(mode === 'order' ? 'Purchase order completed. Stock and supplier payment recorded.' : 'Purchase received. New items, prices and stock saved together.');
     } catch (e) { const status = (e as { status?: number }).status;
       if (status && [400,404,409,422].includes(status)) { command.current = null; localStorage.removeItem(pendingKey); setUncertain(false); } else setUncertain(true);
       setError((e as Error).message);
@@ -238,18 +262,30 @@ export function PurchaseReceive({ products, suppliers: loadedSuppliers, receive,
       <div className={isOrder ? 'purchase-order-layout' : undefined}>
       <div>
       {isOrder && <>
-        <label>Product<input ref={searchInput} type="search" placeholder="Search by product name, number or SKU" value={search}
-          onChange={event => setSearch(event.target.value)} /></label>
-        <label>Choose product<select value={pickedProductId} onChange={event => setPickedProductId(event.target.value)}>
-          <option value="">{productMatches.length ? `Select from ${productMatches.length} product${productMatches.length === 1 ? '' : 's'}` : 'No matching products'}</option>
-          {picked && !productMatches.includes(picked) && <option value={picked.id}>{picked.productNumber ? `#${picked.productNumber} · ` : ''}{picked.name}</option>}
-          {productMatches.map(product => <option key={product.id} value={product.id}>
-            {product.productNumber ? `#${product.productNumber} · ` : ''}{product.name} ({variantsOf(product).length} size{variantsOf(product).length === 1 ? '' : 's'})
-          </option>)}
-        </select></label>
-        <button type="button" className="button primary purchase-add-cart" disabled={!picked} onClick={addProductToCart}>
-          <Plus size={16} />{picked && cartGroups.includes(picked) ? 'Already in cart' : 'Add to cart'}</button>
-        {picked && <p className="microcopy">All {variantsOf(picked).length} size{variantsOf(picked).length === 1 ? '' : 's'} appear in the cart. Enter quantities there.</p>}
+        <label htmlFor="po-product-search">Product</label>
+        <div className="field-search po-product-search"><Search size={17} /><input id="po-product-search" ref={searchInput} type="search" autoComplete="off"
+          placeholder="Search name, #number, SKU, barcode, size or colour" value={search}
+          role="combobox" aria-expanded="true" aria-controls="po-product-results" aria-autocomplete="list"
+          aria-activedescendant={productMatches.length ? `po-product-${highlighted}` : undefined}
+          onChange={event => setSearch(event.target.value)} onKeyDown={onProductSearchKey} /></div>
+        <p className="microcopy po-product-count" role="status">{products.length ? `${productMatches.length} of ${products.length} products · ↑ ↓ to move, Enter to add` : 'Loading products…'}</p>
+        <div className="po-product-results" id="po-product-results" role="listbox" aria-label="Products">
+          {productMatches.map((product, index) => {
+            const stock = totalStock(product), sizes = variantsOf(product).length, inCart = cartGroups.includes(product);
+            return <button type="button" role="option" id={`po-product-${index}`} key={product.id} aria-selected={index === highlighted}
+              className={`po-product-row${index === highlighted ? ' active' : ''}${inCart ? ' in-cart' : ''}`}
+              onMouseEnter={() => setHighlighted(index)} onClick={() => addProductToCart(product)}>
+              <span className="po-product-main">
+                {product.productNumber ? <span className="product-no-badge">#{product.productNumber}</span> : null}
+                <strong>{product.name}</strong>
+                <small>{[product.category, `${sizes} size${sizes === 1 ? '' : 's'}`, product.sku].filter(Boolean).join(' · ')}</small>
+              </span>
+              <span className={`stock-pill ${stock > 0 ? 'in-stock' : 'no-stock'}`}>{stock > 0 ? `${stock} in stock` : 'Out of stock'}</span>
+              <span className="po-product-action">{inCart ? 'In cart' : <><Plus size={14} />Add</>}</span>
+            </button>;
+          })}
+          {!productMatches.length && products.length > 0 && <p className="po-product-empty">No product matches “{search.trim()}”.</p>}
+        </div>
         <label className="check-row"><input type="checkbox" checked={includesTax} onChange={event => setIncludesTax(event.target.checked)} /> Entered purchase rates include tax</label>
       </>}
       <div className={isOrder ? 'purchase-order-fields' : 'purchase-top'}>

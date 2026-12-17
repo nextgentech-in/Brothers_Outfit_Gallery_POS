@@ -233,12 +233,17 @@ export function VyaparBilling({
     return list;
   }, [products]);
   const catalogItems = useMemo(() => new Map(searchableItems.map(item => [itemKey(item), item])), [searchableItems]);
+  const browseItems = useMemo(() => searchableItems
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => (a.item.productNumber ?? Infinity) - (b.item.productNumber ?? Infinity) || a.index - b.index)
+    .map(({ item }) => item), [searchableItems]);
 
   // Filtered search results with Product No (#12) and Barcode prioritization
   const searchResults = useMemo(() => {
     const raw = searchQuery.trim();
     const q = raw.toLowerCase();
-    if (!q) return searchableItems.filter(item => item.stock > 0).slice(0, 30);
+    // Empty search lists the whole catalog by product number, out-of-stock items included and marked.
+    if (!q) return browseItems;
 
     const cleanNum = raw.replace(/^#/, '').trim();
     const isNum = /^\d+$/.test(cleanNum);
@@ -262,8 +267,8 @@ export function VyaparBilling({
       return Number(b.stock > 0) - Number(a.stock > 0);
     });
 
-    return matches.slice(0, 30);
-  }, [searchableItems, searchQuery]);
+    return matches.slice(0, 80);
+  }, [searchableItems, browseItems, searchQuery]);
 
   // Filtered customer auto-suggest results
   const filteredCustomers = useMemo(() => {
