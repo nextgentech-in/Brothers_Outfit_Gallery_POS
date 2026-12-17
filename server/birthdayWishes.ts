@@ -2,6 +2,7 @@ import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { mobileNumber, shopDate } from '../shared/customers.js';
 import { customerKey } from './customerIdentity.js';
 import { customerDirectory } from './customers.js';
+import { readCustomerProfileDocs } from './customerProfiles.js';
 
 export const WISH_INTERVAL_MS = 20_000;
 const LEASE_MS = 60_000;
@@ -59,7 +60,7 @@ export async function planBirthdayWishAll(db: Firestore, nowMs = Date.now()) {
   const mmdd = today.slice(5);
   const [usersSnap, profilesSnap, existingQueueSnap] = await Promise.all([
     db.collection('users').get(),
-    db.collection('erp_customerProfiles').get(),
+    readCustomerProfileDocs(db),
     db.collection('erp_birthdayQueue').where('date', '==', today).get()
   ]);
   const directory = customerDirectory(

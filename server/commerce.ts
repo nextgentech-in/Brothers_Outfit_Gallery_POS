@@ -25,6 +25,7 @@ import { deliverCustomerMessage, queueCustomerMessage } from './customerMessages
 import { validDueDate } from '../shared/credit.js';
 import { shopDate } from '../shared/customers.js';
 import { getNextProductNumber, formatBarcode, formatProductNumber, readProductNumberCounter, writeProductNumberCounter } from './productNumbering.js';
+import { markProfilesChanged, readCustomerProfileDocs } from './customerProfiles.js';
 
 const id = z.string().trim().min(1).max(128).regex(/^[\w.:-]+$/);
 const key = z.string().trim().min(12).max(128).regex(/^[\w.:-]+$/);
@@ -265,7 +266,7 @@ function loadSearchCorpus(db: ReturnType<typeof firebase>['db']) {
     db.collection('products').select('isDeleted', 'productNumber', 'barcode', 'variants', 'name', 'sku', 'brand', 'category', 'subCategory',
       'design', 'fabric', 'price', 'salePrice', 'mrp', 'stock', 'quantity').get(),
     db.collection('users').get(),
-    db.collection('erp_customerProfiles').get(),
+    readCustomerProfileDocs(db),
     db.collection('erp_suppliers').get(),
     db.collection('orders').orderBy('createdAt', 'desc').limit(150).get()
   ]);
@@ -409,7 +410,7 @@ commerceRouter.get('/orders', async (_req, res) => {
 commerceRouter.get('/customers', async (_req, res) => {
   try {
     const db = firebase().db;
-    const [users, profiles, accounts] = await Promise.all([db.collection('users').get(), db.collection('erp_customerProfiles').get(), db.collection('erp_loyaltyAccounts').get()]);
+    const [users, profiles, accounts] = await Promise.all([db.collection('users').get(), readCustomerProfileDocs(db), db.collection('erp_loyaltyAccounts').get()]);
     const balances = new Map(accounts.docs.map(d => [d.id, Math.max(0, Number(d.data().balance || 0))]));
     res.set('Cache-Control', 'private, no-store').json({ items: customerDirectory(users.docs.map(d => ({ id: d.id, data: d.data() })),
       profiles.docs.map(d => ({ id: d.id, data: d.data() }))).map(customer => ({ ...customer, coinBalance: balances.get(customer.customerKey || '') || 0 })) });
@@ -943,6 +944,7 @@ commerceRouter.post('/pos/sale', async (req, res) => {
       tx.create(db.collection('erp_orderMeta').doc(orderId), { channel: 'POS', invoiceId,
         customerKey: identity || null, createdAt: FieldValue.serverTimestamp() });
       if (identity) {
+        markProfilesChanged(db, tx);
         tx.set(db.collection('erp_customerProfiles').doc(identity), {
           customerKey: identity, posCustomer: true, ...customerProfileFields(input),
           ...(creditState && input.creditWhatsAppOptIn !== undefined ? { creditWhatsAppOptIn: input.creditWhatsAppOptIn } : {}), updatedAt: FieldValue.serverTimestamp()

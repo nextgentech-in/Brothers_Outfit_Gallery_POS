@@ -19,6 +19,7 @@ const fail = (res: any, e: any) => { const client = e?.status >= 400 && e?.statu
 
 import { mergeCosts, readAllCosts } from './productCosts.js';
 import { lineValuePaise } from '../shared/purchases.js';
+import { readCustomerProfileDocs } from './customerProfiles.js';
 export const reportsRouter = Router();
 
 reportsRouter.get('/reports/stock-gst', async (_req, res) => {
@@ -84,7 +85,7 @@ reportsRouter.get('/reports/dashboard-summary', async (req, res) => {
       db.collection('products').get(),
       readAllCosts(db),
       db.collection('erp_returns').where('refundStatus', '==', 'review_required').get(),
-      db.collection('erp_customerProfiles').get()
+      readCustomerProfileDocs(db)
     ]);
 
     // 1. Process Orders in period

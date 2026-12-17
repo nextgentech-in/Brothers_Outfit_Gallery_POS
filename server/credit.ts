@@ -9,6 +9,7 @@ import { appendCreditEntry, ledgerEntry, readCreditState } from './creditLedger.
 import { deliverCustomerMessage, processCustomerMessages, queueCustomerMessage, whatsappConnectionStatus } from './customerMessages.js';
 import { mobileNumber, shopDate, validBirthDate } from '../shared/customers.js';
 import { creditSummary, validDueDate, type CreditCustomer } from '../shared/credit.js';
+import { markProfilesChanged, readCustomerProfileDocs } from './customerProfiles.js';
 
 export const creditRouter = Router();
 const identity = z.string().regex(/^(phone|email)_[a-f0-9]{64}$/);
@@ -23,7 +24,7 @@ function fail(res: Response, error: unknown) {
 creditRouter.get('/credit/customers', async (_req, res) => {
   try {
     const db = firebase().db;
-    const [profiles, ledger] = await Promise.all([db.collection('erp_customerProfiles').get(), db.collection('erp_customerLedger').get()]);
+    const [profiles, ledger] = await Promise.all([readCustomerProfileDocs(db), db.collection('erp_customerLedger').get()]);
     const entries = ledger.docs.map(doc => ledgerEntry(doc.id, doc.data()));
     const grouped=new Map<string,typeof entries>();for(const entry of entries){const rows=grouped.get(entry.customerKey)||[];rows.push(entry);grouped.set(entry.customerKey,rows);}
     const profileKeys=new Set(profiles.docs.map(doc=>doc.id));
@@ -68,6 +69,7 @@ creditRouter.post('/credit/customers', async (req, res) => {
       const profile = await tx.get(profileRef);
       if (profile.exists) throw Object.assign(new Error('This mobile number already has a customer profile. Select that customer to add credit.'), { status: 409 });
       const state = await readCreditState(db, tx, key);
+      markProfilesChanged(db, tx);
       tx.create(profileRef, { customerKey: key, name: input.name, phone: mobileNumber(input.phone), dateOfBirth: input.dateOfBirth,
         creditWhatsAppOptIn: input.creditWhatsAppOptIn, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
       const summary = input.openingAmount ? appendCreditEntry(db, tx, state, `opening_${hash(input.requestId)}`, {
@@ -118,6 +120,7 @@ creditRouter.post('/credit/preferences', async (req, res) => {
     res.json(await idempotent(db, 'credit_preferences', input.requestId, input, async tx => {
       const ref = db.collection('erp_customerProfiles').doc(input.customerKey), doc = await tx.get(ref);
       if (!doc.exists) throw Object.assign(new Error('Customer not found.'), { status: 404 });
+      markProfilesChanged(db, tx);
       tx.update(ref, { creditWhatsAppOptIn: input.creditWhatsAppOptIn, updatedAt: FieldValue.serverTimestamp() });
       return { updated: true };
     }));

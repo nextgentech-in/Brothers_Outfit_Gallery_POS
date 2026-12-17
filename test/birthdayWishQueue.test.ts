@@ -90,9 +90,11 @@ test('birthday Wish All filters opt-in/valid/unique, enforces >=20s test-clock d
   assert.equal(finalStatus.counts.queued, 0);
 
   // Test provider retryAfter & unclear status handling
-  db.collection('erp_customerProfiles').doc('c7').set({
+  await db.collection('erp_customerProfiles').doc('c7').set({
     name: 'Kiran Rao', phone: '9811110007', dateOfBirth: `1999-${mmdd}`, birthdayOffersOptIn: true
   });
+  // Written straight to the store, so flag it the way app writes do (profiles are cached in memory).
+  await db.collection('erp_meta').doc('customerProfiles').set({ version: 'c7-added', reset: 'c7-added' });
   nowMs += WISH_INTERVAL_MS;
   await startBirthdayWishAll(db, {
     now: () => nowMs,
