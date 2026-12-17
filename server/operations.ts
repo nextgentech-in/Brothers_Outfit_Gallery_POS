@@ -11,6 +11,7 @@ import { validDueDate } from '../shared/credit.js';
 import { customerKey } from './customerIdentity.js';
 import { customerBillUrl } from './billLink.js';
 import { isCancelledOrder, isHiddenWebsiteOrder } from '../shared/orderVisibility.js';
+import { markProfilesChanged } from './customerProfiles.js';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const requestId = z.string().min(12).max(128).regex(/^[\w.:-]+$/);
 const money = z.number().finite().min(0).max(10000000).refine(n => Math.abs(n*100-paise(n))<.00001);
@@ -123,7 +124,7 @@ operationsRouter.post('/customers/update',async(req,res)=>{
  if ((dateOfBirth || birthdayOffersOptIn) && !validBirthDate(dateOfBirth)) {
    res.status(422).json({ error: 'Enter a valid date of birth for birthday offers.' }); return;
  }
- try{const db=firebase().db,input=parsed.data;res.json(await idempotent(db,'customer_update',input.requestId,input,async tx=>{const ref=db.collection('erp_customerProfiles').doc(customerKey(input.phone,''));await tx.get(ref);tx.set(ref,{name:input.name,...(input.rewardRule !== undefined ? {rewardRule:input.rewardRule} : {}),phone:mobileNumber(input.phone),email:input.email,dateOfBirth:input.dateOfBirth,birthdayOffersOptIn:input.birthdayOffersOptIn,updatedAt:FieldValue.serverTimestamp()},{merge:true});return {updated:true};}));}catch(e){fail(res,e);}
+ try{const db=firebase().db,input=parsed.data;res.json(await idempotent(db,'customer_update',input.requestId,input,async tx=>{const ref=db.collection('erp_customerProfiles').doc(customerKey(input.phone,''));await tx.get(ref);markProfilesChanged(db,tx);tx.set(ref,{name:input.name,...(input.rewardRule !== undefined ? {rewardRule:input.rewardRule} : {}),phone:mobileNumber(input.phone),email:input.email,dateOfBirth:input.dateOfBirth,birthdayOffersOptIn:input.birthdayOffersOptIn,updatedAt:FieldValue.serverTimestamp()},{merge:true});return {updated:true};}));}catch(e){fail(res,e);}
 });
 // Owner/manager action: clears one customer's accumulated coins and records who did it.
 operationsRouter.post('/customers/coins/reset', async (req, res) => {

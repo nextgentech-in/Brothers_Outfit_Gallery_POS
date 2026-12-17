@@ -93,11 +93,14 @@ test('credit sale requires a named customer and due date, and returns cancel onl
 test('credit list includes legacy balances and distinguishes undated debt', async () => {
   const legacy = `phone_${'a'.repeat(64)}`;
   records.set(`erp_customerProfiles/${legacy}`, { name: 'Legacy', phone: '9123456780' });
+  // Written straight to the store, so flag it the way app writes do (profiles are cached in memory).
+  records.set('erp_meta/customerProfiles', { version: 'legacy-added', reset: 'legacy-added' });
   records.set('erp_customerLedger/old-sale', { customerKey: legacy, creditDelta: 250, createdAt: timestamp(new Date('2025-01-01')) });
   const list = await (await fetch(base + '/credit/customers')).json();
   const row = list.items.find((item: { customerKey: string }) => item.customerKey === legacy);
   assert.equal(row.summary.balance, 250); assert.equal(row.summary.undated, 250); assert.equal(row.summary.nextDueDate, null);
   records.delete(`erp_customerProfiles/${legacy}`);
+  records.set('erp_meta/customerProfiles', { version: 'legacy-removed', reset: 'legacy-removed' });
   const orphanList = await (await fetch(base + '/credit/customers')).json();
   const orphan = orphanList.items.find((item: { customerKey: string }) => item.customerKey === legacy);
   assert.equal(orphan.summary.balance, 250); assert.equal(orphan.profileAvailable, false);
