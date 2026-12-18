@@ -2098,10 +2098,28 @@
 }
 
 .edit-bill-dialog {
-  width: min(920px, calc(100% - 32px));
+  width: min(1040px, calc(100% - 32px));
 }
 .edit-bill-dialog input[type="number"] {
   min-width: 80px;
+}
+.edit-bill-dialog input.qty-input {
+  min-width: 56px;
+  width: 64px;
+}
+.edit-bill-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px 14px;
+}
+.edit-bill-details input[readonly] {
+  color: var(--muted);
+}
+.edit-bill-dialog tr.removed-line td {
+  opacity: .62;
+}
+.edit-bill-dialog tr.removed-line small {
+  display: block;
 }
 
 .purchase-receive .purchase-order-layout textarea {

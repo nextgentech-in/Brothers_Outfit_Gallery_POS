@@ -1013,8 +1013,14 @@ commerceRouter.post('/pos/sale', async (req, res) => {
 const billEditSchema = z.object({
   requestId: key, orderId: id, invoiceId: id, revision: z.number().int().nonnegative(),
   customerName: z.string().trim().min(1).max(120),
-  lines: z.array(z.object({ mrp: money, amount: money }).strict()).min(1).max(100)
+  customerEmail: z.union([z.literal(''), z.email().max(254)]).optional(),
+  customerAddress: z.string().trim().max(500).optional(),
+  paymentMethod: z.enum(['cash', 'upi', 'card']).optional(),
+  // One entry per original bill line, in order. quantity 0 removes the line and puts it back in stock;
+  // leaving quantity out keeps the billed quantity.
+  lines: z.array(z.object({ mrp: money, amount: money, quantity: z.number().int().min(0).max(10_000).optional() }).strict()).min(1).max(100)
 }).strict();
+const editError = (message: string, status: number) => Object.assign(new Error(message), { status });
 
 commerceRouter.post('/orders/edit-bill', async (req, res) => {
   const parsed = billEditSchema.safeParse(req.body);
@@ -1026,65 +1032,107 @@ commerceRouter.post('/orders/edit-bill', async (req, res) => {
       const orderRef = db.collection('orders').doc(input.orderId);
       const invoiceRef = db.collection('erp_invoices').doc(input.invoiceId);
       const ledgerRef = db.collection('erp_customerLedger').doc(input.orderId);
-      const [orderDoc, invoiceDoc, ledgerDoc] = await tx.getAll(orderRef, invoiceRef, ledgerRef);
+      const earnRef = db.collection('erp_customerLedger').doc(`${input.orderId}_earn`);
+      const [orderDoc, invoiceDoc, ledgerDoc, earnDoc] = await tx.getAll(orderRef, invoiceRef, ledgerRef, earnRef);
       const order = orderDoc.data();
       const invoice = invoiceDoc.data();
-      if (!order || !invoice || invoice.orderId !== input.orderId) {
-        throw Object.assign(new Error('Bill not found.'), { status: 404 });
-      }
+      if (!order || !invoice || invoice.orderId !== input.orderId) throw editError('Bill not found.', 404);
       if (order.createdBy !== 'admin-pos' || order.status !== 'Delivered' || order.stockRestoredAt ||
           Object.values(order.returnedQuantities ?? {}).some(quantity => Number(quantity) > 0) ||
           !Array.isArray(order.items) || !Array.isArray(invoice.lines) ||
           input.lines.length !== invoice.lines.length || input.lines.length !== order.items.length) {
-        throw Object.assign(new Error('Only completed POS bills without returns can be edited.'), { status: 409 });
+        throw editError('Only completed POS bills without returns can be edited.', 409);
       }
-      if ((invoice.revision ?? 0) !== input.revision) {
-        throw Object.assign(new Error('This bill changed. Reopen it to load the latest version.'), { status: 409 });
-      }
-      let gross = 0;
-      let net = 0;
-      const prices = input.lines.map((edit, index) => {
+      if ((invoice.revision ?? 0) !== input.revision) throw editError('This bill changed. Reopen it to load the latest version.', 409);
+
+      const method = String(order.paymentMethod || '');
+      const singlePayment = ['cash', 'upi', 'card'].includes(method) && !Number(order.creditAmount || 0);
+      const creditBill = method === 'credit';
+      const newMethod = input.paymentMethod ?? method;
+      if (newMethod !== method && !singlePayment) throw editError('Only cash, UPI or card bills can change their payment method.', 422);
+
+      const plan = input.lines.map((edit, index) => {
         const line = invoice.lines[index];
         const item = order.items[index];
-        const quantity = Number(line.quantity);
+        const billed = Number(line.quantity);
+        const quantity = edit.quantity ?? billed;
+        if (!Number.isSafeInteger(billed) || billed < 1 || item.quantity !== billed ||
+            item.productId !== line.productId || item.sku !== line.sku) throw editError('Check the line amount and its original item.', 422);
+        return { index, edit, line, item, billed, quantity, delta: quantity - billed };
+      });
+      const kept = plan.filter(p => p.quantity > 0);
+      if (!kept.length) throw editError('A bill needs at least one item. Use Delete bill to remove the whole bill.', 422);
+      const changedLines = plan.filter(p => p.delta !== 0);
+      const giftBill = order.rewards?.giftCoinsReset === true || invoice.lines.some((line: DocumentData) => line.gift === true);
+      if (changedLines.length && giftBill) throw editError('Items on a gift bill cannot be changed. Delete the bill and bill it again.', 409);
+
+      let gross = 0;
+      let net = 0;
+      const prices = kept.map(({ edit, quantity, line }) => {
         const lineGross = rupees(edit.mrp) * quantity;
         const lineNet = rupees(edit.amount);
-        if (!Number.isSafeInteger(quantity) || quantity < 1 || item.quantity !== quantity ||
-            item.productId !== line.productId || item.sku !== line.sku || lineNet > lineGross) {
-          throw Object.assign(new Error('Check the line amount and its original item.'), { status: 422 });
-        }
+        if (lineNet > lineGross) throw editError('Check the line amount and its original item.', 422);
         gross += lineGross;
         net += lineNet;
         return {
-          price: edit.mrp, sellingValue: lineGross / 100, amount: edit.amount, netRevenue: edit.amount,
+          quantity, price: edit.mrp, sellingValue: lineGross / 100, amount: edit.amount, netRevenue: edit.amount,
           discount: (lineGross - lineNet) / 100,
-          discountPercent: lineGross ? Math.round((lineGross - lineNet) * 10000 / lineGross) / 100 : 0
+          discountPercent: lineGross ? Math.round((lineGross - lineNet) * 10000 / lineGross) / 100 : 0,
+          ...(typeof line.unitCost === 'number' ? { totalCost: rupees(line.unitCost) * quantity / 100 } : {})
         };
       });
       const total = net / 100;
       const amountChanged = net !== rupees(invoice.total);
-      const method = String(order.paymentMethod || '');
-      const singlePayment = ['cash', 'upi', 'card'].includes(method) && !Number(order.creditAmount || 0);
-      if (amountChanged && !singlePayment) {
-        throw Object.assign(new Error('Keep the original total on bills paid by split payment or udhar.'), { status: 422 });
+      if (total < 0 || total > 10_000_000) throw editError('Enter a bill total of ₹0 or more within the supported limit.', 422);
+      if (amountChanged && !singlePayment && !creditBill) throw editError('Keep the original total on bills paid by split payment.', 422);
+      if (amountChanged && creditBill && net > rupees(invoice.total)) throw editError('An udhar bill can only be lowered here. Make a new bill for extra items.', 422);
+
+      // Read every product whose quantity changes before any write.
+      const productIds = [...new Set(changedLines.map(p => String(p.line.productId || '')))];
+      if (productIds.some(productId => !productId) || changedLines.some(p => !p.line.sku))
+        throw editError('A bill line has no product link, so its quantity cannot change.', 409);
+      const productRefs = productIds.map(productId => db.collection('products').doc(productId));
+      const productSnaps = productRefs.length ? await tx.getAll(...productRefs) : [];
+      const working = new Map<string, Product>();
+      productSnaps.forEach((snap, i) => {
+        if (!snap.exists || snap.data()?.isDeleted === true) throw editError(`Product ${productIds[i]} no longer exists, so its quantity cannot change.`, 409);
+        working.set(productIds[i], snap.data() as Product);
+      });
+      const stockChanges = changedLines.map(p => {
+        const productId = String(p.line.productId), sku = String(p.line.sku);
+        // Fewer pieces go back on the shelf; more pieces come off it.
+        const changed = changeStock(working.get(productId)!, sku, -p.delta);
+        working.set(productId, changed.product);
+        return { index: p.index, productId, sku, deltaChange: -p.delta, stockAfter: changed.after };
+      });
+
+      // Udhar: lowering a credit bill lowers what the customer owes on it.
+      const customerKeyValue = String(invoice.customerKey || '');
+      const creditState = creditBill && amountChanged && customerKeyValue ? await readCreditState(db, tx, customerKeyValue) : null;
+      const creditReduced = amountChanged && creditBill ? (rupees(invoice.total) - net) / 100 : 0;
+      if (creditReduced > 0) {
+        const remaining = creditState?.summary.debts.find(debt => debt.id === input.orderId)?.remaining ?? 0;
+        if (!creditState || rupees(remaining) < rupees(creditReduced))
+          throw editError('The customer already paid part of this udhar, so it cannot be lowered by that much. Record a return instead.', 409);
       }
-      if (total < 0 || total > 10_000_000) {
-        throw Object.assign(new Error('Enter a bill total of ₹0 or more within the supported limit.'), { status: 422 });
-      }
-      const settlement = amountChanged ? paymentBreakdown(total, method,
-        undefined, method === 'cash' ? Math.max(Number(order.cashTendered || 0), total) : undefined) : {};
+
+      const methodChanged = newMethod !== method;
+      const settlement = amountChanged || methodChanged ? paymentBreakdown(total, newMethod, undefined,
+        newMethod === 'cash' ? Math.max(Number(order.cashTendered || 0), total) : undefined) : {};
       const details = {
         ...settlement, subtotal: gross / 100, discount: (gross - net) / 100,
-        customerName: input.customerName, updatedAt: FieldValue.serverTimestamp()
+        customerName: input.customerName,
+        ...(input.customerEmail !== undefined ? { customerEmail: input.customerEmail } : {}),
+        ...(input.customerAddress !== undefined ? { customerAddress: input.customerAddress } : {}),
+        ...(methodChanged ? { paymentMethod: newMethod } : {}),
+        updatedAt: FieldValue.serverTimestamp()
       };
       const originalRewards = order.rewards;
       let rewards = originalRewards;
       // Gift bills already redeemed all coins and earn none, so editing them never changes coins.
       if (originalRewards && originalRewards.giftCoinsReset !== true) {
         const redeemedRupees = Number(originalRewards.redeemedValue ?? 0);
-        if (redeemedRupees > 0 && gross - net < Math.round(redeemedRupees * 100)) {
-          throw Object.assign(new Error('Keep the redeemed rewards discount on this bill.'), { status: 422 });
-        }
+        if (redeemedRupees > 0 && gross - net < Math.round(redeemedRupees * 100)) throw editError('Keep the redeemed rewards discount on this bill.', 422);
         if (amountChanged && invoice.customerKey) {
           const earned = earnedPoints(total, rewardRule(originalRewards.rule));
           const account = await readRewardBalance(db, tx, invoice.customerKey);
@@ -1092,22 +1140,40 @@ commerceRouter.post('/orders/edit-bill', async (req, res) => {
         }
       }
       const rewardChanges = rewards ? { rewards } : {};
-      const lines = invoice.lines.map((line, index) => ({ ...line, ...prices[index] }));
-      const items = order.items.map((item, index) => ({ ...item, ...prices[index] }));
+      const lines = kept.map((p, i) => ({ ...p.line, ...prices[i] }));
+      const items = kept.map((p, i) => ({ ...p.item, ...prices[i] }));
       const revision = input.revision + 1;
+
+      // Writes.
+      for (const ref of productRefs) tx.update(ref, { ...working.get(ref.id), updatedAt: FieldValue.serverTimestamp() });
+      for (const change of stockChanges) {
+        const movementId = `billedit_${hash(input.requestId)}_${change.index}`;
+        tx.create(db.collection('stockMovements').doc(movementId), { movementId, productId: change.productId, sku: change.sku,
+          deltaChange: change.deltaChange, stockAfter: change.stockAfter, source: 'pos',
+          reason: change.deltaChange > 0 ? 'bill_edit_restock' : 'bill_edit_sale',
+          orderId: input.orderId, invoiceId: input.invoiceId, createdAt: FieldValue.serverTimestamp() });
+      }
+      if (creditState && creditReduced > 0) appendCreditEntry(db, tx, creditState, `billedit_${hash(input.requestId)}`, {
+        kind: 'return', creditDelta: -creditReduced, appliesTo: input.orderId, loyaltyDelta: 0, orderId: input.orderId,
+        invoiceId: input.invoiceId, note: `Bill ${input.invoiceId} edited`, paymentMethod: 'credit' });
       tx.update(invoiceRef, { ...details, ...rewardChanges, revision, total, lines });
       tx.update(orderRef, { ...details, ...rewardChanges, totalAmount: total, items });
-      if (amountChanged && ledgerDoc.exists && typeof ledgerDoc.data()?.loyaltyDelta === 'number') {
+      // The bill's own ledger row on a cash bill carries its coins; an udhar bill keeps them in the _earn row.
+      if (amountChanged && ledgerDoc.exists && ledgerDoc.data()?.kind !== 'credit' && typeof ledgerDoc.data()?.loyaltyDelta === 'number') {
         tx.update(ledgerRef, { loyaltyDelta: Math.floor(total / 100) });
       }
+      if (amountChanged && creditBill && earnDoc.exists && rewards && rewards !== originalRewards) tx.update(earnRef, { loyaltyDelta: rewards.earned });
       tx.create(db.collection('erp_auditLog').doc(hash('edit_bill:' + input.requestId)), {
         action: 'bill_edit', actor: res.locals.owner?.uid ?? res.locals.owner?.name ?? null,
         invoiceId: input.invoiceId, orderId: input.orderId, revision,
-        before: { customerName: invoice.customerName || '', total: invoice.total, lines: invoice.lines },
-        after: { customerName: input.customerName, total, lines },
+        before: { customerName: invoice.customerName || '', paymentMethod: method, total: invoice.total, lines: invoice.lines },
+        after: { customerName: input.customerName, paymentMethod: newMethod, total, lines },
+        stockChanges, creditReduced,
         createdAt: FieldValue.serverTimestamp()
       });
-      return { invoiceId: input.invoiceId, revision, total };
+      return { invoiceId: input.invoiceId, revision, total,
+        restocked: stockChanges.filter(c => c.deltaChange > 0).reduce((sum, c) => sum + c.deltaChange, 0),
+        removedLines: plan.length - kept.length, creditReduced };
     });
     res.json(result);
   } catch (error) { fail(res, error); }

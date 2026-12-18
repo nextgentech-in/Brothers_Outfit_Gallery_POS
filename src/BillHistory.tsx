@@ -42,8 +42,9 @@ export function BillHistory({onInvoice,role}:{onInvoice:(invoice:any)=>void;role
  {sticker && <DeliverySticker order={sticker} onClose={() => setSticker(null)} />}
  {editing && <EditBillDialog orderId={editing.id} invoice={editing.invoice}
    canChangeTotal={['cash','upi','card'].includes(editing.paymentMethod) && !editing.creditAmount}
+   creditBill={editing.paymentMethod === 'credit'}
    onClose={() => setEditing(null)}
-   onSaved={() => { setEditing(null); setNotice('Bill updated.'); void load(); }} />}
+   onSaved={message => { setEditing(null); setNotice(message); void load(); }} />}
  {deleting&&<DeleteBillDialog invoice={deleting} onClose={()=>setDeleting(null)} onDeleted={message=>{setDeleting(null);setNotice(message);void load();}}/>}
  {selected&&<ReturnDialog order={selected} onClose={()=>setSelected(null)} onSaved={result=>{setSelected(null);setNotice(`Return recorded. Collect ${money(result.amountToCollect)}; refund to record ${money(result.refundAmountToReview)}.${result.exchangeInvoiceId?' Replacement receipt '+result.exchangeInvoiceId:''}`);void load();}}/>}</>;
 }
