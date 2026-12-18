@@ -1,5 +1,6 @@
 import { FieldValue, type DocumentData, type Firestore, type Transaction } from 'firebase-admin/firestore';
-import { creditSummary, type CreditEntry } from '../shared/credit.js';
+import { creditSummary, type CreditEntry, type CreditSummary } from '../shared/credit.js';
+import { readCustomerProfileDocs } from './customerProfiles.js';
 
 export function ledgerEntry(id: string, data: DocumentData): CreditEntry {
   const createdAt = data.createdAt?.toDate?.()?.toISOString() || (typeof data.createdAt === 'string' ? data.createdAt : null);
@@ -22,4 +23,28 @@ export function appendCreditEntry(db: Firestore, tx: Transaction, state: Awaited
   tx.create(db.collection('erp_customerLedger').doc(id), data);
   tx.set(state.ref, { customerKey: state.customerKey, revision: state.revision + 1, balance: summary.balance, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   return summary;
+}
+
+export type CreditBookRow = { customerKey: string; name: string; phone: string; summary: CreditSummary };
+/** Every customer's udhar position from the ledger, named from the customer profile.
+ *  The same source as the Credit / Udhar screen, so reports and the dashboard agree with it.
+ *  A customer whose ledger needs review is left out rather than failing the whole report. */
+export async function readCreditBook(db: Firestore): Promise<CreditBookRow[]> {
+  const [profiles, ledger] = await Promise.all([readCustomerProfileDocs(db), db.collection('erp_customerLedger').get()]);
+  const grouped = new Map<string, CreditEntry[]>();
+  for (const doc of ledger.docs) {
+    const entry = ledgerEntry(doc.id, doc.data());
+    if (!entry.customerKey) continue;
+    const rows = grouped.get(entry.customerKey) || [];
+    rows.push(entry); grouped.set(entry.customerKey, rows);
+  }
+  const profileById = new Map(profiles.docs.map(doc => [doc.id, doc.data()]));
+  const rows: CreditBookRow[] = [];
+  for (const [customerKey, entries] of grouped) {
+    let summary: CreditSummary;
+    try { summary = creditSummary(entries); } catch { continue; }
+    const profile = profileById.get(customerKey);
+    rows.push({ customerKey, name: String(profile?.name || 'Customer'), phone: String(profile?.phone || ''), summary });
+  }
+  return rows;
 }

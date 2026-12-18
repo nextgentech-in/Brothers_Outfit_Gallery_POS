@@ -102,7 +102,7 @@ The legacy `commerce:rollout` command remains only as a historical maintenance u
 
 | Names | Purpose |
 | --- | --- |
-| `EXISTING_WEBSITE_ENV` | Server-only path to existing env; development defaults to sibling website |
+| `EXISTING_WEBSITE_ENV` | Server-only path to existing env; development looks for `../Brothers_Outfit/brothers/.env`, then `../brothers/.env` |
 | `FIREBASE_ADMIN_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | Existing Firebase server identity |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Alternative server credential representation; project must match |
 | `ADMIN_PIN` | Four-digit PIN used only by the admin server; keep in an ignored `.env` or server secret store |

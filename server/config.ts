@@ -11,7 +11,14 @@ export const root = path.resolve(here, here.includes(`${path.sep}dist-server${pa
 const localPath = path.join(root, '.env');
 const local = existsSync(localPath) ? parseEnv(readFileSync(localPath, 'utf8')) : {};
 const production = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
-const inheritedPath = path.resolve(root, process.env.EXISTING_WEBSITE_ENV || local.EXISTING_WEBSITE_ENV || '../Brothers_Outfit/brothers/.env');
+// Development looks for the website checkout in both known layouts: the website repo
+// beside this one (../brothers) or inside a sibling Brothers_Outfit folder.
+const WEBSITE_ENV_CANDIDATES = ['../Brothers_Outfit/brothers/.env', '../brothers/.env'];
+const configuredWebsiteEnv = process.env.EXISTING_WEBSITE_ENV || local.EXISTING_WEBSITE_ENV;
+const inheritedPath = configuredWebsiteEnv
+  ? path.resolve(root, configuredWebsiteEnv)
+  : WEBSITE_ENV_CANDIDATES.map(candidate => path.resolve(root, candidate)).find(candidate => existsSync(candidate))
+    ?? path.resolve(root, WEBSITE_ENV_CANDIDATES[0]);
 // Production must be configured explicitly; it never reads a sibling checkout by default.
 const useInherited = !production || Boolean(process.env.EXISTING_WEBSITE_ENV || local.EXISTING_WEBSITE_ENV);
 const inherited = useInherited && existsSync(inheritedPath) ? parseEnv(readFileSync(inheritedPath, 'utf8')) : {};
