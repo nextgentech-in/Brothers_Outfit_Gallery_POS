@@ -16,7 +16,7 @@ export type NewProductInput = {
 
 type VariantRow = { id: string; size: string; color: string; colorHex: string; stock: string; price: string; costPrice: string; barcode: string };
 // Same category, fit and size presets as the website product form (stored in CAPITALS there too).
-const categories = ['KURTA', 'SHIRTS', 'T-SHIRTS', 'JEANS', 'TROUSERS', 'SHORTS', 'JACKETS', 'HOODIES', 'ETHNIC WEAR', 'VEST', 'UNDERWEAR', 'PERFUMES', 'WALLETS', 'SLIPPERS', 'WATCHES', 'BELTS', 'CAPS', 'SUNGLASSES', 'ACCESSORIES'];
+const categories = ['KURTA', 'SHIRTS', 'T-SHIRTS', 'JEANS', 'TROUSERS', 'SHORTS', 'JACKETS', 'HOODIES', 'ETHNIC WEAR', 'VEST', 'UNDERWEAR', 'PERFUMES', 'WALLETS', 'SLIPPERS', 'WATCHES', 'BELTS', 'CAPS', 'SUNGLASSES', 'GOGGLES', 'ACCESSORIES'];
 const subCategories: Record<string, string[]> = {
   KURTA: ['LAKHNAVI KURTA', 'PRINTED KURTA', 'DAMAN WORK KURTA', 'PLAIN KURTA', 'KACHI WORK KURTA', 'BANDHANI KURTA', 'KOTI KURTA', 'EMBROIDERY KURTA'],
   'T-SHIRTS': ['OVERSIZED', 'REGULAR FIT', 'SLIM FIT', 'POLO', 'GRAPHIC', 'DROP SHOULDER', 'ACID WASH', 'HENLEY', 'FULL SLEEVE', 'FULL SLEEVE COLLAR'],
@@ -32,7 +32,8 @@ const subCategories: Record<string, string[]> = {
   PERFUMES: ['EAU DE PARFUM', 'EAU DE TOILETTE', 'BODY SPRAY', 'APPAREL SPRAY', 'ATTAR', 'AIR FRESHENER', 'ROOM FRESHENER', 'DEODORANT', 'GIFT SET'],
   WALLETS: ['BIFOLD', 'TRIFOLD', 'CARD HOLDER', 'MONEY CLIP', 'CHAIN WALLET'], WATCHES: ['ANALOG', 'DIGITAL', 'SMART WATCH', 'CHRONOGRAPH', 'DRESS WATCH'],
   BELTS: ['LEATHER', 'CANVAS', 'REVERSIBLE', 'AUTO-LOCK', 'BRAIDED'], CAPS: ['BASEBALL CAP', 'SNAPBACK', 'TRUCKER HAT', 'BEANIE', 'BUCKET HAT', 'VISOR', 'DAD HAT'],
-  SUNGLASSES: ['AVIATOR', 'WAYFARER', 'ROUND', 'SQUARE', 'POLARIZED', 'CLUBMASTER', 'SPORT', 'HEXAGONAL']
+  SUNGLASSES: ['AVIATOR', 'WAYFARER', 'ROUND', 'SQUARE', 'POLARIZED', 'CLUBMASTER', 'SPORT', 'HEXAGONAL'],
+  GOGGLES: ['RIDING', 'SPORTS', 'SWIMMING', 'SAFETY', 'NIGHT VISION', 'ANTI-GLARE', 'WRAPAROUND']
 };
 const categorySizes: Record<string, string[]> = {
   KURTA: ['36', '38', '40', '42', '44', '46', 'S', 'M', 'L', 'XL', 'XXL', '3XL'],
@@ -47,6 +48,7 @@ const categorySizes: Record<string, string[]> = {
   SLIPPERS: ['6', '7', '8', '9', '10', '11'], WALLETS: ['Standard', 'Slim', 'Bifold', 'Trifold'],
   WATCHES: ['Standard', 'Dial 40mm', 'Dial 42mm', 'Adjustable Strap'], BELTS: ['28-32', '32-36', '36-40', '40-44', 'Free Size', 'Adjustable'],
   CAPS: ['Free Size', 'Adjustable', 'S/M', 'L/XL', 'Snapback', 'Standard'], SUNGLASSES: ['Standard', 'Free Size', 'Medium (54mm)', 'Large (58mm)', 'Small (50mm)'],
+  GOGGLES: ['Free Size', 'Adjustable', 'Standard', 'Kids', 'Adult'],
   DEFAULT: ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', 'Free Size']
 };
 // "1-Click batch add" presets, same as the website.
@@ -54,7 +56,7 @@ const commonBatchSizes: Record<string, string[]> = {
   KURTA: ['36', '38', '40', '42', '44', '46'], VEST: ['S', 'M', 'L', 'XL', 'XXL'], UNDERWEAR: ['S', 'M', 'L', 'XL', 'XXL'],
   PERFUMES: ['30ml', '50ml', '100ml'], JEANS: ['30', '32', '34', '36', '38'], TROUSERS: ['30', '32', '34', '36', '38'],
   SHORTS: ['30', '32', '34', '36', '38'], SLIPPERS: ['7', '8', '9', '10', '11'], WALLETS: ['Standard', 'Slim'],
-  WATCHES: ['Standard', 'Dial 40mm'], BELTS: ['32-36', '36-40'], CAPS: ['Free Size', 'Adjustable'], SUNGLASSES: ['Standard', 'Free Size'],
+  WATCHES: ['Standard', 'Dial 40mm'], BELTS: ['32-36', '36-40'], CAPS: ['Free Size', 'Adjustable'], SUNGLASSES: ['Standard', 'Free Size'], GOGGLES: ['Free Size', 'Adjustable'],
   DEFAULT: ['S', 'M', 'L', 'XL', 'XXL']
 };
 const normalized = (value: string) => value.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'STANDARD';
