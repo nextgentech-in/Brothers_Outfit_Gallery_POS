@@ -9,7 +9,7 @@ import { firebase } from './firebase.js';
 import { idempotent } from './transactions.js';
 import { changeStock, fiscalYear } from './commerce.js';
 import { appendCreditEntry, readCreditState } from './creditLedger.js';
-import { returnAmounts } from '../shared/returns.js';
+import { exchangeBill, returnAmounts } from '../shared/returns.js';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=z.string().min(1).max(128).regex(/^[\w.:-]+$/), money=z.number().finite().min(0).max(10000000);
 const reject=(message:string,status=422):never=>{throw Object.assign(new Error(message),{status});};
@@ -18,6 +18,7 @@ export const returnsRouter=Router();
 const schema=z.object({requestId:id.min(12),orderId:id,reason:z.string().trim().min(3).max(500),
  lines:z.array(z.object({index:z.number().int().min(0),quantity:z.number().int().min(1).max(10000),restock:z.boolean().default(true)}).strict()).min(1).max(30).optional(),
  replacements:z.array(z.object({productId:id,sku:id,quantity:z.number().int().min(1).max(10000)}).strict()).max(30).default([]),
+ replacementTotal:money.positive().optional(),
  differenceMethod:z.enum(['cash','upi','card']).default('cash'),expectedDifference:z.number().finite().optional()}).strict();
 returnsRouter.post('/orders/return',async(req,res)=>{
  const parsed=schema.safeParse(req.body);if(!parsed.success){res.status(422).json({error:'Choose return quantities, a reason and valid replacement items.'});return;}
@@ -50,6 +51,8 @@ returnsRouter.post('/orders/return',async(req,res)=>{
   const productIds=[...new Set([...selected.map(s=>String(items[s.index].productId||items[s.index].id||'')),...input.replacements.map(r=>r.productId)])].sort();
   const refs=productIds.map(p=>db.collection('products').doc(p)),snapshots=await tx.getAll(...refs),working=new Map<string,DocumentData>();
   snapshots.forEach((snap,i)=>{if(!snap.exists)reject('A selected product is unavailable.',409);working.set(productIds[i],snap.data()!);});
+  const posPricing=input.replacements.length?await tx.getAll(...[...new Set(input.replacements.map(r=>r.productId))].map(p=>db.collection('erp_posPricing').doc(p))):[];
+  const customPrices=new Map(posPricing.map(doc=>[doc.id,doc.data()?.customPrice]));
   const movements:DocumentData[]=[],returnedQuantities={...previous};
   selected.forEach((line,index)=>{const item=items[line.index],productId=String(item.productId||item.id),product=working.get(productId)!;
     const sku=item.sku||(!product.variants?.length?product.sku:product.variants.find((v:any)=>v.size===item.size&&v.color===item.color)?.sku);
@@ -57,12 +60,19 @@ returnsRouter.post('/orders/return',async(req,res)=>{
     returnedQuantities[line.index]=(previous[line.index]||0)+line.quantity;
     if(line.restock){const changed=changeStock(product,sku,line.quantity);working.set(productId,changed.product);movements.push({movementId:`return_${returnId}_${index}`,productId,sku,deltaChange:line.quantity,stockAfter:changed.after,reason:'order_return'});}
   });
-  const replacementItems:DocumentData[]=[];let replacementPaise=0;
-  input.replacements.forEach((line,index)=>{const product=working.get(line.productId)!,variant=product.variants?.find((v:any)=>v.sku===line.sku),price=Number(variant?.price??variant?.salePrice??product.salePrice??product.price);
+  const replacementLines:{productId:string;sku:string;name:string;size:string;color:string;price:number;quantity:number}[]=[];
+  input.replacements.forEach((line,index)=>{const product=working.get(line.productId)!,variant=product.variants?.find((v:any)=>v.sku===line.sku),price=Number(customPrices.get(line.productId)??variant?.price??variant?.salePrice??product.salePrice??product.price);
     if(!Number.isFinite(price)||price<=0)reject('Replacement price is invalid.',409);
-    const changed=changeStock(product,line.sku,-line.quantity);working.set(line.productId,changed.product);replacementPaise+=Math.round(price*100)*line.quantity;
-    replacementItems.push({...line,name:product.name||'',size:variant?.size||'',color:variant?.color||'',price});movements.push({movementId:`${returnId}_exchange_${index}`,productId:line.productId,sku:line.sku,deltaChange:-line.quantity,stockAfter:changed.after,reason:'exchange_sale'});
+    let changed:ReturnType<typeof changeStock>;
+    try{changed=changeStock(product,line.sku,-line.quantity);}catch(e){throw Object.assign(new Error(`${product.name||line.sku} ${variant?.size||''} ${variant?.color||''}`.trim()+`: ${(e as Error).message}`),{status:(e as any).status});}
+    working.set(line.productId,changed.product);
+    replacementLines.push({...line,name:product.name||'',size:variant?.size||'',color:variant?.color||'',price});movements.push({movementId:`${returnId}_exchange_${index}`,productId:line.productId,sku:line.sku,deltaChange:-line.quantity,stockAfter:changed.after,reason:'exchange_sale'});
   });
+  const bill=exchangeBill(replacementLines,input.replacementTotal),replacementItems=bill.lines,replacementPaise=Math.round(bill.total*100);
+  if(input.replacementTotal!==undefined){
+    if(!replacementItems.length)reject('Add a replacement product before setting its total bill.');
+    if(Math.round(input.replacementTotal*100)>Math.round(bill.subtotal*100))reject('Total bill cannot be more than the product prices. Review the products and retry.',409);
+  }
   const difference=(replacementPaise-Math.round((amount-creditCancelled)*100))/100;
   if(input.replacements.length&&(input.expectedDifference===undefined||Math.round(input.expectedDifference*100)!==Math.round(difference*100)))reject('Replacement prices changed. Review the price difference and retry.',409);
   const number=Number(counter.data()?.lastNumber||0)+1,creditNoteId=`BOG-CN-${fy}-${String(number).padStart(5,'0')}`;
@@ -90,7 +100,7 @@ returnsRouter.post('/orders/return',async(req,res)=>{
   let exchangeInvoiceId='';
   if(replacementItems.length){const sequence=Number(invoiceSequence?.data()?.lastNumber||0)+1;exchangeInvoiceId=`BOG-${fy}-${String(sequence).padStart(5,'0')}`;const exchangeOrderId=`EX-${hash(input.requestId).slice(0,24)}`,exchangeCreditUsed=Math.min(replacementPaise/100,amount-creditCancelled),payments=difference>0?[{method:input.differenceMethod,amount:difference}]:[];
     tx.set(invoiceCounter,{lastNumber:sequence},{merge:true});
-    const common={customerName,customerPhone,total:replacementPaise/100,subtotal:replacementPaise/100,discount:0,paymentMethod:input.differenceMethod,payments,exchangeCreditUsed,exchangeReturnId:returnId,createdAt:FieldValue.serverTimestamp()};
+    const common={customerName,customerPhone,total:replacementPaise/100,subtotal:bill.subtotal,discount:bill.discount,paymentMethod:input.differenceMethod,payments,exchangeCreditUsed,exchangeReturnId:returnId,createdAt:FieldValue.serverTimestamp()};
     tx.create(db.collection('orders').doc(exchangeOrderId),{...common,totalAmount:replacementPaise/100,items:replacementItems,status:'Delivered',paymentStatus:'Paid',createdBy:'admin-pos',inventoryDeducted:true});
     tx.create(db.collection('erp_invoices').doc(exchangeInvoiceId),{...common,orderId:exchangeOrderId,lines:replacementItems,channel:'POS',kind:'sales_receipt',invoiceNumber:sequence,fiscalYear:fy});
   }

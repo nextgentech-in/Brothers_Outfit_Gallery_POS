@@ -1,3 +1,4 @@
+import { billPaise, priceBillLine, setBillTotal } from './billPricing.js';
 export type ReturnSelection = { index: number; quantity: number; restock: boolean };
 export function returnAmounts(items: {quantity:number;price:number;amount?:number}[], total:number, previous:Record<string,number>, selected:ReturnSelection[]) {
  const gross=items.reduce((n,i)=>n+Math.round(i.price*100)*i.quantity,0),net=Math.round(total*100);
@@ -11,4 +12,16 @@ export function returnAmounts(items: {quantity:number;price:number;amount?:numbe
   seen.add(selection.index);amount+=Math.round(lineNets[selection.index]*(old+selection.quantity)/item.quantity)-Math.round(lineNets[selection.index]*old/item.quantity);
  }
  if(!selected.length)throw new Error('Choose at least one item to return.');return amount/100;
+}
+// Prices the new products of an exchange. An agreed total below the listed price is
+// spread over the lines as a discount, so the lines always add up to the bill.
+export function exchangeBill<T extends { price: number; quantity: number }>(products: T[], agreedTotal?: number) {
+  const listed = products.map(product => ({ ...priceBillLine(product.quantity, product.price, product.price, 'price'), product }));
+  const subtotal = listed.reduce((sum, line) => sum + billPaise(line.amount), 0) / 100;
+  const priced = agreedTotal === undefined ? listed : setBillTotal(listed, agreedTotal);
+  const total = priced.reduce((sum, line) => sum + billPaise(line.amount), 0) / 100;
+  return {
+    subtotal, total, discount: (billPaise(subtotal) - billPaise(total)) / 100,
+    lines: priced.map(({ product, amount, discount, discountPercent }) => ({ ...product, amount, discount, discountPercent }))
+  };
 }
