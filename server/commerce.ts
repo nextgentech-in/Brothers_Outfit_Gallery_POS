@@ -7,7 +7,7 @@ import { colorHex, colorName } from '../shared/colors.js';
 import { createHash, randomBytes } from 'node:crypto';
 import express, { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { FieldValue, Timestamp, type DocumentData } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, Timestamp, type DocumentData, type Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { toSVG } from '@bwip-js/node';
 import { firebase } from './firebase.js';
@@ -15,17 +15,18 @@ import { invoicePdf } from './invoicePdf.js';
 import { deliverInvoice, whatsappReplyReady } from './whatsapp.js';
 import { customerBillUrl } from './billLink.js';
 import { customerKey } from './customerIdentity.js';
-import { customerDirectory, customerProfileFields } from './customers.js';
-import { billingCustomerError, customerDetailsError, mobileNumber } from '../shared/customers.js';
+import { customerDirectory, customerPage, customerProfileFields } from './customers.js';
+import { billingCustomerError, customerDetailsError, matchesCustomer, mobileNumber } from '../shared/customers.js';
 import { config } from './config.js';
 import { idempotent } from './transactions.js';
 import { combineCosts, costRef, deleteCostFields, extractCosts, mergeCosts, parseCostRecord, readAllCosts, readCostsTx, stripCosts, writeCosts } from './productCosts.js';
 import { appendCreditEntry, readCreditState } from './creditLedger.js';
 import { deliverCustomerMessage, queueCustomerMessage } from './customerMessages.js';
 import { validDueDate } from '../shared/credit.js';
-import { shopDate } from '../shared/customers.js';
+import { shopDate, type Customer } from '../shared/customers.js';
 import { getNextProductNumber, formatBarcode, formatProductNumber, readProductNumberCounter, writeProductNumberCounter } from './productNumbering.js';
 import { markProfilesChanged, readCustomerProfileDocs } from './customerProfiles.js';
+import { newestPage } from './paging.js';
 
 const id = z.string().trim().min(1).max(128).regex(/^[\w.:-]+$/);
 const key = z.string().trim().min(12).max(128).regex(/^[\w.:-]+$/);
@@ -407,15 +408,36 @@ commerceRouter.get('/orders', async (_req, res) => {
     res.json({ items: docs.docs.map(d => ({ id: d.id, ...d.data() })).filter(order => !isHiddenWebsiteOrder(order)) }); }
   catch { res.status(503).json({ error: 'Orders are unavailable.' }); }
 });
-commerceRouter.get('/customers', async (_req, res) => {
+// Coin balances for the listed customers. For a page, a lookup by ID only bills accounts that exist.
+async function coinBalances(db: Firestore, customers: Customer[], everyone: boolean) {
+  const keys = customers.map(customer => customer.customerKey || '').filter(value => /^(phone|email)_/.test(value));
+  const chunks = everyone ? [await db.collection('erp_loyaltyAccounts').get()] : await Promise.all(Array.from({ length: Math.ceil(keys.length / 30) }, (_, i) =>
+    db.collection('erp_loyaltyAccounts').where(FieldPath.documentId(), 'in', keys.slice(i * 30, i * 30 + 30)).get()));
+  return new Map(chunks.flatMap(chunk => chunk.docs).map(d => [d.id, Math.max(0, Number(d.data().balance || 0))]));
+}
+const customerListSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(5000).optional(), cursor: z.string().max(2000).optional(), q: z.string().trim().max(200).optional(),
+  source: z.enum(['all', 'website', 'pos']).optional(), birthday: z.enum(['all', 'today', 'month']).optional(), coins: z.enum(['0', '1']).optional()
+});
+// With a limit: one page for the Customers screen, searched and filtered across every customer.
+// Without one: the whole list, which billing keeps in the browser so suggestions are instant and work offline.
+commerceRouter.get('/customers', async (req, res) => {
+  const parsed = customerListSchema.safeParse(req.query);
+  if (!parsed.success) { res.status(400).json({ error: 'Check the customer search and filters.' }); return; }
   try {
-    const db = firebase().db;
-    const [users, profiles, accounts] = await Promise.all([db.collection('users').get(), readCustomerProfileDocs(db), db.collection('erp_loyaltyAccounts').get()]);
-    const balances = new Map(accounts.docs.map(d => [d.id, Math.max(0, Number(d.data().balance || 0))]));
-    res.set('Cache-Control', 'private, no-store').json({ items: customerDirectory(users.docs.map(d => ({ id: d.id, data: d.data() })),
-      profiles.docs.map(d => ({ id: d.id, data: d.data() }))).map(customer => ({ ...customer, coinBalance: balances.get(customer.customerKey || '') || 0 })) });
+    const db = firebase().db, { limit, cursor, q, source, birthday, coins } = parsed.data;
+    const [users, profiles] = await Promise.all([db.collection('users').get(), readCustomerProfileDocs(db)]);
+    const directory = customerDirectory(users.docs.map(d => ({ id: d.id, data: d.data() })), profiles.docs.map(d => ({ id: d.id, data: d.data() })));
+    const matches = directory.filter(customer => matchesCustomer(customer, { query: q, source, birthday }));
+    const page = customerPage(matches, limit ?? matches.length, cursor);
+    const balances = coins === '0' ? undefined : await coinBalances(db, page.items, !limit || limit > 300);
+    res.set('Cache-Control', 'private, no-store').json({ total: directory.length, matched: matches.length, nextCursor: page.nextCursor,
+      items: balances ? page.items.map(customer => ({ ...customer, coinBalance: balances.get(customer.customerKey || '') || 0 })) : page.items });
   }
-  catch { res.status(503).json({ error: 'Customers are unavailable.' }); }
+  catch (error) {
+    if ((error as { status?: number }).status === 400) { res.status(400).json({ error: (error as Error).message }); return; }
+    res.status(503).json({ error: 'Customers are unavailable.' });
+  }
 });
 commerceRouter.get('/customers/by-phone', async (req, res) => {
   const phone = typeof req.query.phone === 'string' ? mobileNumber(req.query.phone) : '';
@@ -435,13 +457,17 @@ commerceRouter.get('/purchases', async (_req, res) => {
     res.json({ items: docs.docs.map(d => ({ id: d.id, ...d.data() })) }); }
   catch { res.status(503).json({ error: 'Purchases are unavailable.' }); }
 });
-commerceRouter.get('/movements', async (_req, res) => {
-  try { const docs = await firebase().db.collection('stockMovements').orderBy('createdAt', 'desc').limit(100).get();
-    res.json({ items: docs.docs.map(d => ({ id: d.id, ...d.data() })) }); }
-  catch { res.status(503).json({ error: 'Stock movements are unavailable.' }); }
+commerceRouter.get('/movements', async (req, res) => {
+  try { const page = await newestPage(firebase().db.collection('stockMovements'), 100, req.query.cursor as string | undefined);
+    res.json({ items: page.docs.map(d => ({ id: d.id, ...d.data() })), nextCursor: page.nextCursor }); }
+  catch (error) {
+    if ((error as { status?: number }).status === 400) { res.status(400).json({ error: (error as Error).message }); return; }
+    res.status(503).json({ error: 'Stock movements are unavailable.' }); }
 });
-commerceRouter.get('/invoices', async (_req, res) => {
-  try { const docs = await firebase().db.collection('erp_invoices').orderBy('createdAt', 'desc').limit(100).get();
+commerceRouter.get('/invoices', async (req, res) => {
+  // Billing only needs the newest receipt, to suggest the next number.
+  const limit = req.query.limit === '1' ? 1 : 100;
+  try { const docs = await firebase().db.collection('erp_invoices').orderBy('createdAt', 'desc').limit(limit).get();
     res.json({ items: docs.docs.map(d => ({ id: d.id, ...d.data() })) }); }
   catch { res.status(503).json({ error: 'Invoices are unavailable.' }); }
 });

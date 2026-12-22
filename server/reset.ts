@@ -4,6 +4,7 @@ import { FieldValue, type DocumentReference, type Firestore } from 'firebase-adm
 import { z } from 'zod';
 import { config } from './config.js';
 import { firebase } from './firebase.js';
+import { forgetProfiles } from './customerProfiles.js';
 
 // What each partial reset removes. Website customer accounts (users), website settings, staff,
 // trusted devices and the product-number counter are never touched. Website orders are kept.
@@ -43,15 +44,19 @@ function targets(scopes: ResetScope[]): Target[] {
   if (scopes.includes('all')) list.push({ collection: 'erp_auditLog' });
   return list;
 }
-async function refsFor(db: Firestore, target: Target): Promise<DocumentReference[]> {
+function queryFor(db: Firestore, target: Target) {
   const base = db.collection(target.collection);
-  const query = target.field && target.values ? base.where(target.field, 'in', [...target.values]) : base;
-  return (await query.get()).docs.map(doc => doc.ref);
+  return target.field && target.values ? base.where(target.field, 'in', [...target.values]) : base;
+}
+async function refsFor(db: Firestore, target: Target): Promise<DocumentReference[]> {
+  return (await queryFor(db, target).get()).docs.map(doc => doc.ref);
 }
 
 export async function previewReset(db: Firestore, scopes: ResetScope[]) {
   const counts: Record<string, number> = {};
-  for (const target of targets(scopes)) counts[target.collection] = (counts[target.collection] ?? 0) + (await refsFor(db, target)).length;
+  // Firestore counts on its side: about one read per collection instead of one per record.
+  const totals = await Promise.all(targets(scopes).map(async target => [target.collection, (await queryFor(db, target).count().get()).data().count] as const));
+  for (const [collection, count] of totals) counts[collection] = (counts[collection] ?? 0) + count;
   return { counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
 }
 
@@ -66,6 +71,7 @@ export async function runReset(db: Firestore, scopes: ResetScope[]) {
     }
     counts[target.collection] = (counts[target.collection] ?? 0) + refs.length;
   }
+  if (expand(scopes).includes('customers')) await forgetProfiles(db);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   await db.collection('erp_auditLog').doc(`reset_${Date.now()}`).set({
     kind: 'data_reset', scopes: expand(scopes), all: scopes.includes('all'), counts, total, createdAt: FieldValue.serverTimestamp()

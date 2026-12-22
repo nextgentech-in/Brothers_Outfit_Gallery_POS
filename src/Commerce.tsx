@@ -6,7 +6,7 @@ import { CustomerEditor, CustomerRewardsSettings } from './CustomerEditor';
 import { paymentBreakdown, type PaymentPart } from '../shared/payments';
 import { stockValueRows } from '../shared/stockGst';
 import { askCoinReset } from './coinReset';
-import { Fragment, lazy, startTransition, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, ArrowRightLeft, Check, Eye, FileDown, Gift, IndianRupee, LayoutGrid, List, MessageCircle, PackagePlus, Plus, Printer, RefreshCw, Search, ShoppingBag, Volume2 } from 'lucide-react';
 import { BarcodeLabel, type LabelProduct } from './BarcodeLabel';
 import type { ProductEditInput } from './ProductEditor';
@@ -22,7 +22,8 @@ import { CustomerWhatsAppDialog } from './CustomerWhatsAppDialog';
 import { CreditDueFields } from './CreditView';
 import { VyaparBilling } from './VyaparBilling';
 import { dueDateAfter, validDueDate } from '../shared/credit';
-import { customerDetailsError, displayBirthDate, mobileNumber, shopDate, type Customer } from '../shared/customers';
+import { customerDetailsError, displayBirthDate, mobileNumber, shopDate, type Customer, type CustomerFilter } from '../shared/customers';
+import { useCustomerPages } from './useCustomerPages';
 import { lastAdminWriteAt, noteAdminWrite } from './adminApi';
 import { subscribeOrderChanges } from './liveOrders';
 import { recoverToHeld, cacheCatalog, cachedCatalog, queueSale, queuedSales, removeSale, syncQueuedSales, holdBill, heldBills, removeHeldBill, type HeldBill, type QueuedSale } from './offlineQueue';
@@ -402,10 +403,11 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [customerRowLimit, setCustomerRowLimit] = useState(150);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
+  const [movementsNext, setMovementsNext] = useState<string | null>(null);
+  const [movementsBusy, setMovementsBusy] = useState(false);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [sync, setSync] = useState<SyncRecord[]>([]);
   const [shop, setShop] = useState<Shop | null>(null);
@@ -445,7 +447,8 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   };
   const [messageCustomer, setMessageCustomer] = useState<Customer | null>(null);
   const [customerSource, setCustomerSource] = useState<'all' | 'website' | 'pos'>('all');
-  const [birthdayFilter, setBirthdayFilter] = useState('all');
+  const [birthdayFilter, setBirthdayFilter] = useState<NonNullable<CustomerFilter['birthday']>>('all');
+  const customerList = useCustomerPages(tab === 'customers', { query, source: customerSource, birthday: birthdayFilter });
   const [creditDueDate, setCreditDueDate] = useState(dueDateAfter(7));
   const [creditWhatsAppOptIn, setCreditWhatsAppOptIn] = useState(false);
   const [whatsappOptIn, setWhatsAppOptIn] = useState(false);
@@ -566,7 +569,17 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     return () => { window.removeEventListener('online', reconnect); window.clearInterval(timer); };
   }, [tab]);
 
-  function apply(path: string, value: { items?: unknown[] } & Shop, fresh: boolean) {
+  async function loadMoreMovements() {
+    if (!movementsNext || movementsBusy) return;
+    setMovementsBusy(true);
+    try {
+      const page = await get<{ items: Movement[]; nextCursor: string | null }>(`movements?cursor=${encodeURIComponent(movementsNext)}`);
+      setMovements(shown => { const known = new Set(shown.map(row => row.id)); return [...shown, ...page.items.filter(row => !known.has(row.id))]; });
+      setMovementsNext(page.nextCursor);
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setMovementsBusy(false); }
+  }
+  function apply(path: string, value: { items?: unknown[]; nextCursor?: string | null } & Shop, fresh: boolean) {
     switch (path) {
       case 'products': {
         const clean = ((value.items || []) as Product[]).filter(p => !isPreviewProduct(p));
@@ -575,12 +588,12 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
         break;
       }
       case 'orders': setOrders((value.items || []) as Order[]); break;
-      case 'customers': setCustomers((value.items || []) as Customer[]); break;
+      case 'customers?coins=0': setCustomers((value.items || []) as Customer[]); break;
       case 'suppliers': setSuppliers((value.items || []) as Supplier[]); break;
       case 'purchases': setPurchases((value.items || []) as Purchase[]); break;
       case 'purchase-orders': setPurchaseOrders((value.items || []) as PurchaseOrder[]); break;
-      case 'movements': setMovements((value.items || []) as Movement[]); break;
-      case 'invoices': setInvoices((value.items || []) as Invoice[]); break;
+      case 'movements': setMovements((value.items || []) as Movement[]); setMovementsNext(value.nextCursor ?? null); break;
+      case 'invoices': case 'invoices?limit=1': setInvoices((value.items || []) as Invoice[]); break;
       case 'sync-health': setSync((value.items || []) as SyncRecord[]); break;
       case 'shop-details': setShop(value); break;
     }
@@ -590,12 +603,14 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       setLoading(true);
       setError('');
     }
-    const paths: Record<string, string[]> = { products: ['products'], pos: ['products', 'shop-details', 'customers', 'invoices'],
-      inventory: ['products', 'movements'], orders: ['shop-details'], customers: ['customers'],
+    const paths: Record<string, string[]> = { products: ['products'], pos: ['products', 'shop-details', 'customers?coins=0', 'invoices?limit=1'],
+      inventory: ['products', 'movements'], orders: ['shop-details'],
       suppliers: ['suppliers', 'purchases', 'products'],
       'purchase-orders': ['suppliers', 'products', 'purchase-orders', 'purchases'],
       reports: ['orders', 'invoices'], sync: ['sync-health'] };
-    const shown = background ? ['products', 'customers'] : paths[tab] || [];
+    // The Customers screen loads its own pages; billing keeps the whole list, without coin balances.
+    if (tab === 'customers' && !background && maxAgeMs === 0) void customerList.reload();
+    const shown = background ? ['products', 'customers?coins=0'] : paths[tab] || [];
     // Show what this session already loaded straight away; fresh data replaces it below.
     if (!background) shown.forEach(path => { const cached = sessionData.get(path); if (cached) apply(path, cached, false); });
     const wanted = shown.filter(path => !recentlyFetched(path, maxAgeMs));
@@ -638,8 +653,8 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   useEffect(() => () => window.clearTimeout(backgroundRefresh.current.timer), []);
   function refreshCustomers() {
     const startedAt = Date.now();
-    void get<{ items?: unknown[] } & Shop>('customers').then(value => {
-      sessionData.set('customers', value); sessionFetchedAt.set('customers', startedAt); apply('customers', value, true);
+    void get<{ items?: unknown[] } & Shop>('customers?coins=0').then(value => {
+      sessionData.set('customers?coins=0', value); sessionFetchedAt.set('customers?coins=0', startedAt); apply('customers?coins=0', value, true);
     }).catch(() => { /* The background refresh will try again. */ });
   }
   useEffect(() => {
@@ -707,19 +722,6 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const stockIncludingGst = stockRetailTotal + stockGstTotal;
   const billSubtotal = cart.reduce((sum, line) => sum + line.price * line.quantity, 0);
   const today = shopDate();
-  const shownCustomers = customers.filter(customer =>
-    (customerSource === 'all' || customer.sources?.includes(customerSource)) &&
-    `${customer.fullName} ${customer.phone} ${customer.email} ${displayBirthDate(customer.dateOfBirth)} ${customer.dateOfBirth}`.toLowerCase().includes(query.toLowerCase()) &&
-    (birthdayFilter === 'all' || (birthdayFilter === 'today'
-      ? customer.dateOfBirth.slice(5) === today.slice(5)
-      : customer.dateOfBirth.slice(5, 7) === today.slice(5, 7))));
-  // Paint the first rows at once, then the full list in the background so the screen opens fast.
-  useEffect(() => {
-    if (tab !== 'customers') return;
-    setCustomerRowLimit(150);
-    const timer = window.setTimeout(() => startTransition(() => setCustomerRowLimit(Number.MAX_SAFE_INTEGER)), 60);
-    return () => window.clearTimeout(timer);
-  }, [tab, query, customerSource, birthdayFilter]);
   function clearCustomer() {
     setCustomerName(''); setCustomerPhone(''); setCustomerEmail(''); setCustomerDateOfBirth('');
     setBirthdayOffersOptIn(false); setWhatsAppOptIn(false); setCustomerDetailsOpen(false);
@@ -978,22 +980,24 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       <label>Quantity change<div className="stock-direction"><button type="button" className={stockDirection === 1 ? 'active' : ''} aria-label="Add stock" aria-pressed={stockDirection === 1} onClick={() => setStockDirection(1)}>+</button><button type="button" className={stockDirection === -1 ? 'active' : ''} aria-label="Remove stock" aria-pressed={stockDirection === -1} onClick={() => setStockDirection(-1)}>−</button><input name="delta" type="number" min="1" step="1" required placeholder="Quantity" /></div></label>
       <label>Reason<select name="reason"><option value="purchase">Purchase received</option><option value="adjustment">Stock adjustment</option><option value="damage">Damage</option><option value="return">Accepted return</option></select></label>
       <label>Note<input name="note" maxLength={500} placeholder="Why this changed" /></label><button className="button primary">Record movement</button></form></div>
-      <div className="glass table-panel"><h2>Recent stock movements</h2><div className="table-wrap"><table><thead><tr><th>SKU</th><th>Change</th><th>Reason</th><th>Source</th><th>After</th></tr></thead><tbody>{movements.map(row => <tr key={row.id}><td>{row.sku || '—'}</td><td className={Number(row.deltaChange) < 0 ? 'unavailable' : 'available'}>{Number(row.deltaChange) > 0 ? '+' : ''}{row.deltaChange}</td><td>{row.reason || '—'}</td><td>{row.source || '—'}</td><td>{row.stockAfter ?? '—'}</td></tr>)}</tbody></table></div></div></>}
+      <div className="glass table-panel"><h2>Recent stock movements</h2><div className="table-wrap"><table><thead><tr><th>SKU</th><th>Change</th><th>Reason</th><th>Source</th><th>After</th></tr></thead><tbody>{movements.map(row => <tr key={row.id}><td>{row.sku || '—'}</td><td className={Number(row.deltaChange) < 0 ? 'unavailable' : 'available'}>{Number(row.deltaChange) > 0 ? '+' : ''}{row.deltaChange}</td><td>{row.reason || '—'}</td><td>{row.source || '—'}</td><td>{row.stockAfter ?? '—'}</td></tr>)}</tbody></table></div>{movementsNext && <button type="button" className="button secondary" disabled={movementsBusy} onClick={() => void loadMoreMovements()}>{movementsBusy ? 'Loading…' : 'Load more movements'}</button>}</div></>}
     {tab === 'orders' && <BillHistory role={role} onInvoice={invoice => setLastInvoice(invoice)} />}
     {tab === 'customers' && role !== 'cashier' && <CustomerRewardsSettings />}
     {tab === 'customers' && <div className="glass table-panel"><div className="commerce-toolbar customer-toolbar">
       <label className="field-search"><Search size={16} /><input placeholder="Search customer" value={query} onChange={e => setQuery(e.target.value)} /></label>
       <label className="birthday-filter">Source<select value={customerSource} onChange={event => setCustomerSource(event.target.value as typeof customerSource)}><option value="all">All sources</option><option value="website">Website</option><option value="pos">POS</option></select></label>
-      <label className="birthday-filter">Birthdays<select aria-label="Birthday filter" value={birthdayFilter} onChange={event => setBirthdayFilter(event.target.value)}><option value="all">All customers</option><option value="today">Today</option><option value="month">This month</option></select></label>
-      <span>{shownCustomers.length} of {customers.length} profiles</span></div>
+      <label className="birthday-filter">Birthdays<select aria-label="Birthday filter" value={birthdayFilter} onChange={event => setBirthdayFilter(event.target.value as typeof birthdayFilter)}><option value="all">All customers</option><option value="today">Today</option><option value="month">This month</option></select></label>
+      <span role="status">{customerList.busy && !customerList.items.length ? 'Loading customers…' : `Showing ${customerList.items.length} of ${customerList.matched}${customerList.matched === customerList.total ? '' : ` matching (${customerList.total} in all)`}`}</span></div>
+      {customerList.error && <p className="error-banner" role="alert">{customerList.error}</p>}
       <p className="microcopy">Choose WhatsApp in the Action column to prepare a message. You review the draft and send it from your own WhatsApp account.</p>
-      <div className="table-wrap"><table><thead><tr><th>Name</th><th>Mobile number</th><th>Email</th><th>Date of birth</th><th>Birthday offers</th><th>Coins</th><th>Action</th></tr></thead><tbody>{shownCustomers.slice(0, customerRowLimit).map(customer => <tr key={customer.id}>
+      <div className="table-wrap"><table><thead><tr><th>Name</th><th>Mobile number</th><th>Email</th><th>Date of birth</th><th>Birthday offers</th><th>Coins</th><th>Action</th></tr></thead><tbody>{customerList.items.map(customer => <tr key={customer.id}>
         <td>{customer.fullName || '—'}</td><td>{customer.phone || '—'}</td><td>{customer.email || '—'}</td>
         <td>{displayBirthDate(customer.dateOfBirth)}{customer.dateOfBirth && customer.dateOfBirth.slice(5) === today.slice(5) && <small className="birthday-today">Birthday today</small>}</td>
         <td><span className={customer.birthdayOffersOptIn ? 'credit-green' : 'muted'}>{customer.birthdayOffersOptIn ? 'Opted in' : 'Not opted in'}</span></td>
         <td><strong>{(customer.coinBalance ?? 0).toLocaleString('en-IN')} coins</strong><small>{customer.rewardRule ? `${customer.rewardRule.rate}% on every bill` : 'Default earn rate'}</small>{role !== 'cashier' && (customer.coinBalance ?? 0) > 0 && mobileNumber(customer.phone) && <button type="button" className="button secondary sm coin-reset-button" onClick={() => { const choice = askCoinReset(customer); if (choice) void act('customers/coins/reset', { requestId: requestId(), phone: customer.phone, ...(choice.coins ? { coins: choice.coins } : {}) }, choice.label); }}><RefreshCw size={13} />Reset coins</button>}</td>
         <td><button type="button" className="button secondary" onClick={()=>{history.pushState(null,'',`/orders?phone=${encodeURIComponent(customer.phone)}`);window.dispatchEvent(new PopStateEvent('popstate'));}}>Bills</button><button type="button" className="button secondary" disabled={role==='cashier' || !mobileNumber(customer.phone)} onClick={() => setEditCustomer(customer)}>Edit</button><button type="button" className="button secondary customer-whatsapp-action" disabled={!mobileNumber(customer.phone)} onClick={() => setMessageCustomer(customer)} aria-label={`WhatsApp ${customer.fullName || customer.phone || 'customer'}`}><MessageCircle size={16} />WhatsApp</button>{role !== 'cashier' && mobileNumber(customer.phone) && customer.dateOfBirth && <button type="button" className={`button ${customer.dateOfBirth.slice(5) === today.slice(5) ? 'primary' : 'secondary'}`} disabled={wishBusy === customer.id} onClick={() => void sendBirthdayWish(customer)} title="Send birthday wish automatically via linked shop WhatsApp"><Gift size={15} />{wishBusy === customer.id ? 'Sending…' : 'Birthday wish'}</button>}{canManage && <button type="button" className="button secondary danger-action" disabled={!customer.sources?.includes('pos') || !customer.customerKey} title={customer.sources?.includes('pos') ? 'Delete this POS customer profile' : 'Website accounts are managed on the website'} onClick={() => setDeleteCustomer(customer)} aria-label={`Delete ${customer.fullName || customer.phone || 'customer'}`}>Delete</button>}{!mobileNumber(customer.phone) && <small>Valid mobile number needed</small>}</td>
-      </tr>)}{shownCustomers.length === 0 && <tr><td colSpan={7}>No customers match the selected filters.</td></tr>}</tbody></table></div></div>}
+      </tr>)}{!customerList.busy && !customerList.error && customerList.items.length === 0 && <tr><td colSpan={7}>No customers match the selected filters.</td></tr>}</tbody></table></div>
+      {customerList.nextCursor && <button type="button" className="button secondary" disabled={customerList.busy} onClick={customerList.loadMore}>{customerList.busy ? 'Loading…' : 'Load more customers'}</button>}</div>}
     {tab === 'purchase-orders' && <>
       <PurchaseReceive mode="order" products={products} suppliers={suppliers} onSuppliersChanged={() => void load()} receive={async input => {
         await send('purchases/receive', input);

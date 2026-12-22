@@ -12,6 +12,7 @@ import { customerKey } from './customerIdentity.js';
 import { customerBillUrl } from './billLink.js';
 import { isCancelledOrder, isHiddenWebsiteOrder } from '../shared/orderVisibility.js';
 import { markProfilesChanged } from './customerProfiles.js';
+import { cursorAfter, newestPage } from './paging.js';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const requestId = z.string().min(12).max(128).regex(/^[\w.:-]+$/);
 const money = z.number().finite().min(0).max(10000000).refine(n => Math.abs(n*100-paise(n))<.00001);
@@ -40,7 +41,24 @@ operationsRouter.get('/orders/search', async(req,res)=>{
   try {
     const db=firebase().db, term=String(req.query.q||'').trim().slice(0,200), from=String(req.query.from||'1900-01-01'),to=String(req.query.to||shopDate());
     const {start,end}=range(from,to);
-    const rows=await db.collection('orders').where('createdAt','>=',start).where('createdAt','<',end).orderBy('createdAt','desc').get();
+    const inRange=db.collection('orders').where('createdAt','>=',start).where('createdAt','<',end);
+    const offset=Math.max(0,Math.min(1000000,Number(req.query.offset)||0)), cursor=String(req.query.cursor||'');
+    // Without a search term the list is read a page at a time. A search looks inside names and
+    // numbers, which Firestore cannot do, so it still reads every bill in the range. So does a
+    // browser tab opened before paging by cursor, which asks for later pages by offset.
+    const paged=!term&&!offset, visible=(id:string,order:any)=>['1','true'].includes(String(req.query.includeCancelled))||!isHiddenWebsiteOrder({...order,id});
+    const rows:{docs:QueryDocumentSnapshot[]}={docs:[]};
+    let nextCursor:string|null=null;
+    if(!paged)rows.docs=(await inRange.orderBy('createdAt','desc').get()).docs;
+    else for(let from:string|undefined=cursor;;){
+      const batch=await newestPage(inRange,50,from);
+      rows.docs.push(...batch.docs.filter(d=>visible(d.id,d.data())));
+      // Hidden website orders do not count towards the page; one bill past it shows there is more.
+      if(rows.docs.length>50){nextCursor=cursorAfter(rows.docs[49]);rows.docs.length=50;break;}
+      if(!batch.nextCursor)break;
+      if(rows.docs.length===50&&visible(batch.peek!.id,batch.peek!.data())){nextCursor=batch.nextCursor;break;}
+      from=batch.nextCursor;
+    }
     const invoiceByOrder=new Map<string,any>();
     const addInvoices=(docs:QueryDocumentSnapshot[])=>{for(const d of docs)invoiceByOrder.set(d.data().orderId,{id:d.id,...d.data()});};
     // A search can match an invoice number, so it needs every invoice in the range.
@@ -51,9 +69,8 @@ operationsRouter.get('/orders/search', async(req,res)=>{
       const order = d.data();
       const channel = order.createdBy === 'admin-pos' || String(order.channel).toLowerCase() === 'pos' || /^(POS|EX)-/.test(d.id) ? 'POS' : 'Website';
       return {...order,id:d.id,channel,status:isCancelledOrder(order)?'Cancelled':order.status};
-    }).filter(order => ['1','true'].includes(String(req.query.includeCancelled)) || !isHiddenWebsiteOrder(order)
+    }).filter(order => visible(order.id,order)
     ).filter((o:any)=>!term || `${o.id} ${o.customerName||o.shippingAddress?.fullName||''} ${o.customerPhone||o.shippingAddress?.phone||o.userPhone||''} ${invoiceByOrder.get(o.id)?.id||''}`.toLowerCase().includes(term.toLowerCase()) || (Boolean(mobileNumber(term))&&mobileNumber(term)===mobileNumber(o.customerPhone||o.shippingAddress?.phone||o.userPhone||'')));
-    const offset=Math.max(0,Math.min(1000000,Number(req.query.offset)||0));
     const page=found.slice(offset, offset + 50);
     if(!term){
       const ids=page.map(order=>order.id);
@@ -66,7 +83,11 @@ operationsRouter.get('/orders/search', async(req,res)=>{
       if (!invoice || !/^BOG-[\w.-]{1,80}$/.test(invoice.id)) return order;
       return { ...order, invoice: { ...invoice, billUrl: customerBillUrl(invoice.id) } };
     });
-    res.json({items,total:found.length,nextOffset:offset+50<found.length?offset+50:null});
+    if(paged){
+      // A later page cannot know how many bills came before it, so the total is only sent when this is all of them.
+      res.json({items,total:cursor||nextCursor?null:items.length,nextOffset:nextCursor&&!cursor?50:null,nextCursor});return;
+    }
+    res.json({items,total:found.length,nextOffset:offset+50<found.length?offset+50:null,nextCursor:null});
   }catch(e){fail(res,e);}
 });
 operationsRouter.post('/expenses/create',async(req,res)=>{

@@ -15,10 +15,11 @@ export type Customer = {
 };
 
 // Date-only values stay in YYYY-MM-DD form; birthdays must not shift with time zones.
+// Formatters are built once: building one per customer took half a second on a list of 1,600.
+const shopDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
+const birthDay = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 export function shopDate(now = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
-  }).formatToParts(now);
+  const parts = shopDay.formatToParts(now);
   return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)!.value).join('-');
 }
 
@@ -29,9 +30,17 @@ export function validBirthDate(value: unknown, today = shopDate()): value is str
 }
 
 export function displayBirthDate(value: string) {
-  return validBirthDate(value) ? new Date(`${value}T00:00:00Z`).toLocaleDateString('en-IN', {
-    day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
-  }) : '—';
+  return validBirthDate(value) ? birthDay.format(new Date(`${value}T00:00:00Z`)) : '—';
+}
+
+export type CustomerFilter = { query?: string; source?: 'all' | 'website' | 'pos'; birthday?: 'all' | 'today' | 'month' };
+
+/** The Customers screen's search and filters. The server applies them, so they cover every customer, not one page. */
+export function matchesCustomer(customer: Customer, filter: CustomerFilter, today = shopDate()) {
+  const { query = '', source = 'all', birthday = 'all' } = filter, born = customer.dateOfBirth;
+  return (source === 'all' || Boolean(customer.sources?.includes(source))) &&
+    `${customer.fullName} ${customer.phone} ${customer.email} ${displayBirthDate(born)} ${born}`.toLowerCase().includes(query.toLowerCase()) &&
+    (birthday === 'all' || (birthday === 'today' ? born.slice(5) === today.slice(5) : born.slice(5, 7) === today.slice(5, 7)));
 }
 
 // Indian local mobile numbers use +91; international numbers include their country code.

@@ -527,6 +527,9 @@
     margin: 0 -18px -16px; border-top: 1px solid var(--line);
     max-height: calc(100vh - 230px); overflow: auto;
   }
+  /* The table runs to the panel's edge unless a Load more button follows it. */
+  :root .customer-toolbar ~ .table-wrap:not(:last-child) { margin-bottom: 0; }
+  :root .table-panel > .table-wrap + .button { margin-top: 14px; }
   :root .customer-toolbar ~ .table-wrap thead th { position: sticky; top: 0; z-index: 2; white-space: nowrap; }
   :root .customer-toolbar ~ .table-wrap th:first-child,
   :root .customer-toolbar ~ .table-wrap td:first-child { padding-left: 18px; }

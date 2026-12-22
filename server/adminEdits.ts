@@ -9,7 +9,7 @@ import { appendCreditEntry, readCreditState } from './creditLedger.js';
 import { readRewardBalance, writeRewardBalance } from './rewards.js';
 import { costRef, deleteCostFields, extractCosts, mergeCosts, readCostsTx, stripCosts, writeCosts } from './productCosts.js';
 import { MAX_PURCHASE_LINES, lineValuePaise, purchaseLineSchema, purchaseRate, roundRate } from '../shared/purchases.js';
-import { markProfilesChanged } from './customerProfiles.js';
+import { deleteProfile } from './customerProfiles.js';
 
 // Owner/manager corrections: delete customers and bills, edit purchases.
 // Every stock, coin and credit change happens inside one Firestore transaction.
@@ -61,8 +61,7 @@ adminEditsRouter.post('/customers/delete', async (req, res) => {
       if (!profile.exists) reject('This customer has no POS profile. Website accounts are managed on the website.', 404);
       const state = await readCreditState(db, tx, input.customerKey);
       if (state.summary.balance > 0) reject(`This customer still owes ₹${state.summary.balance.toFixed(2)} udhar. Settle it before deleting.`, 409);
-      tx.delete(ref);
-      markProfilesChanged(db, tx, { deleted: true });
+      await deleteProfile(db, tx, input.customerKey);
       tx.create(db.collection('erp_auditLog').doc(hash(`customer_delete:${input.requestId}`)), {
         actor: actor(res), target: `erp_customerProfiles/${input.customerKey}`, action: 'customer_deleted',
         before: profile.data(), createdAt: FieldValue.serverTimestamp() });
