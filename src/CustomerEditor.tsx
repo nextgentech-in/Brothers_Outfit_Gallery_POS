@@ -54,6 +54,66 @@ export function CustomerRewardsSettings() {
   </details>;
 }
 
+export function AddCustomerDialog({ onClose, onCreated }: {
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [hasCustomRule, setHasCustomRule] = useState(false);
+
+  useEffect(() => {
+    const element = dialog.current!;
+    const previous = document.activeElement;
+    element.showModal();
+    return () => { element.close(); if (previous instanceof HTMLElement) previous.focus(); };
+  }, []);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    try {
+      await writeAdmin('customers/create', {
+        requestId: crypto.randomUUID(),
+        name: String(form.get('name') || '').trim(),
+        phone: String(form.get('phone') || '').trim(),
+        email: String(form.get('email') || '').trim(),
+        address: String(form.get('address') || '').trim(),
+        dateOfBirth: String(form.get('dateOfBirth') || '').trim(),
+        birthdayOffersOptIn: form.get('offers') === 'on',
+        ...(hasCustomRule ? { rewardRule: ruleFrom(form) } : {})
+      });
+      onCreated();
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return <dialog ref={dialog} className="customer-phone-dialog glass" aria-label="Add customer"
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+    <form onSubmit={save}>
+      <header><h2>Add customer</h2><button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}>×</button></header>
+      <label>Customer name<input name="name" required maxLength={120} autoComplete="name" placeholder="Full name" autoFocus /></label>
+      <label>Mobile number<input name="phone" type="tel" inputMode="tel" required maxLength={20} placeholder="10-digit mobile or country code" /></label>
+      <label>Email<input name="email" type="email" placeholder="Optional" /></label>
+      <label>Address<input name="address" maxLength={300} placeholder="Optional" /></label>
+      <label>Date of birth<input name="dateOfBirth" type="date" max={shopDate()} min="1900-01-01" /></label>
+      <label className="check-row"><input type="checkbox" name="offers" />Customer agrees to birthday offers</label>
+      <fieldset className="customer-reward-settings">
+        <legend>Rewards</legend>
+        <label className="check-row"><input type="checkbox" checked={hasCustomRule}
+          onChange={event => setHasCustomRule(event.target.checked)} />Use a custom rule for this customer</label>
+        {hasCustomRule && <RewardRuleFields />}
+      </fieldset>
+      {error && <p className="error-banner" role="alert">{error}</p>}
+      <footer><button type="button" className="button secondary" disabled={busy} onClick={onClose}>Cancel</button>
+        <button className="button primary" disabled={busy}>{busy ? 'Saving…' : 'Add customer'}</button></footer>
+    </form>
+  </dialog>;
+}
+
 export function CustomerEditor({ customer, onClose, onSaved }: {
   customer: Customer;
   onClose: () => void;

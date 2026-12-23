@@ -248,3 +248,32 @@ test('customer coins accumulate on every bill without deductions and reverse cor
   const customer = directory.items.find((item: any) => item.fullName === customerName);
   assert.equal(customer.coinBalance, 120);
 });
+
+test('customers/create validates input, prevents duplicates, and lists the new POS customer', async () => {
+  const payload = {
+    requestId: 'create-customer-0001',
+    name: 'New Shop Buyer',
+    phone: '9876501234',
+    email: 'buyer@example.com',
+    address: 'MG Road',
+    dateOfBirth: '1995-05-12',
+    birthdayOffersOptIn: true,
+    rewardRule: { rate: 3, minimum: 0 }
+  };
+  assert.equal((await post('/customers/create', { ...payload, requestId: 'create-customer-bad-phone', phone: '123' })).status, 422);
+  assert.equal((await post('/customers/create', { ...payload, requestId: 'create-customer-no-dob', dateOfBirth: '', birthdayOffersOptIn: true })).status, 422);
+  const created = await post('/customers/create', payload);
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.created, true);
+  assert.deepEqual((await post('/customers/create', payload)).body, created.body);
+  assert.equal((await post('/customers/create', { ...payload, requestId: 'create-customer-dup', phone: '+91 98765 01234' })).status, 409);
+  const directory = await (await fetch(base + '/customers?source=pos&q=New%20Shop%20Buyer')).json();
+  const customer = directory.items.find((item: any) => item.fullName === 'New Shop Buyer');
+  assert.ok(customer);
+  assert.equal(customer.phone, '919876501234');
+  assert.equal(customer.email, 'buyer@example.com');
+  assert.equal(customer.address, 'MG Road');
+  assert.equal(customer.dateOfBirth, '1995-05-12');
+  assert.equal(customer.birthdayOffersOptIn, true);
+  assert.deepEqual(customer.rewardRule, { rate: 3, minimum: 0 });
+});

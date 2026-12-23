@@ -2,7 +2,7 @@ import { receiptFormats, type ReceiptFormat } from '../shared/printing';
 import { printDocument, receiptPageCss, usePrintPreference } from './printing';
 import type { BillRewards } from '../shared/rewards';
 import { createPortal } from 'react-dom';
-import { CustomerEditor, CustomerRewardsSettings } from './CustomerEditor';
+import { AddCustomerDialog, CustomerEditor, CustomerRewardsSettings } from './CustomerEditor';
 import { paymentBreakdown, type PaymentPart } from '../shared/payments';
 import { stockValueRows } from '../shared/stockGst';
 import { askCoinReset } from './coinReset';
@@ -434,6 +434,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const [birthdayOffersOptIn, setBirthdayOffersOptIn] = useState(false);
   const [customerDialogOpen, setCustomerDialogOpen] = useState(false);
   const [customerDetailsOpen, setCustomerDetailsOpen] = useState(false);
+  const [addCustomerOpen, setAddCustomerOpen] = useState(false);
   const [editCustomer, setEditCustomer] = useState<Customer | null>(null);
   const [deleteCustomer, setDeleteCustomer] = useState<Customer | null>(null);
   const [editPurchase, setEditPurchase] = useState<{ kind: 'purchase' | 'order'; record: EditablePurchase } | null>(null);
@@ -987,7 +988,8 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       <label className="field-search"><Search size={16} /><input placeholder="Search customer" value={query} onChange={e => setQuery(e.target.value)} /></label>
       <label className="birthday-filter">Source<select value={customerSource} onChange={event => setCustomerSource(event.target.value as typeof customerSource)}><option value="all">All sources</option><option value="website">Website</option><option value="pos">POS</option></select></label>
       <label className="birthday-filter">Birthdays<select aria-label="Birthday filter" value={birthdayFilter} onChange={event => setBirthdayFilter(event.target.value as typeof birthdayFilter)}><option value="all">All customers</option><option value="today">Today</option><option value="month">This month</option></select></label>
-      <span role="status">{customerList.busy && !customerList.items.length ? 'Loading customers…' : `Showing ${customerList.items.length} of ${customerList.matched}${customerList.matched === customerList.total ? '' : ` matching (${customerList.total} in all)`}`}</span></div>
+      <span role="status">{customerList.busy && !customerList.items.length ? 'Loading customers…' : `Showing ${customerList.items.length} of ${customerList.matched}${customerList.matched === customerList.total ? '' : ` matching (${customerList.total} in all)`}`}</span>
+      {role !== 'cashier' && <button type="button" className="button primary" onClick={() => setAddCustomerOpen(true)}><Plus size={16} />Add customer</button>}</div>
       {customerList.error && <p className="error-banner" role="alert">{customerList.error}</p>}
       <p className="microcopy">Choose WhatsApp in the Action column to prepare a message. You review the draft and send it from your own WhatsApp account.</p>
       <div className="table-wrap"><table><thead><tr><th>Name</th><th>Mobile number</th><th>Email</th><th>Date of birth</th><th>Birthday offers</th><th>Coins</th><th>Action</th></tr></thead><tbody>{customerList.items.map(customer => <tr key={customer.id}>
@@ -1397,6 +1399,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
         setCustomerPhone(details.phone); setCustomerDateOfBirth(details.dateOfBirth); setBirthdayOffersOptIn(details.birthdayOffersOptIn);
         setCustomerDialogOpen(false); setCustomerDetailsOpen(true); setError('');
       }} />}
+    {tab === 'customers' && addCustomerOpen && <AddCustomerDialog onClose={() => setAddCustomerOpen(false)} onCreated={() => { setAddCustomerOpen(false); setNotice('Customer added.'); void customerList.reload(); }} />}
     {tab === 'customers' && editCustomer && <CustomerEditor customer={editCustomer} onClose={() => setEditCustomer(null)} onSaved={() => { setEditCustomer(null); void load(); }} />}
     {tab === 'customers' && messageCustomer && <CustomerWhatsAppDialog customer={messageCustomer} shopName={shop?.name || 'Brothers Outfit Gallery'} onClose={() => setMessageCustomer(null)} />}
     {addSupplierOpen && <AddSupplierDialog onClose={() => setAddSupplierOpen(false)} onCreated={() => { setNotice('Supplier added successfully.'); void load(); }} />}
