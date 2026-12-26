@@ -714,14 +714,18 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     const isNum = /^\d+$/.test(cleanNum);
     const parsedNum = isNum ? parseInt(cleanNum, 10) : null;
 
-    return products.filter(p => {
+    const matches = products.filter(p => {
       if (isPreviewProduct(p)) return false;
       if (parsedNum !== null && p.productNumber === parsedNum) return true;
       return `${p.productNumber ? `#${p.productNumber}` : ''} ${p.name} ${p.sku} ${p.barcode || ''} ${p.category} ${p.variants.map(v => `${v.sku} ${v.barcode || ''}`).join(' ')}`
         .toLowerCase()
         .includes(q);
     });
-  }, [products, query]);
+    if (tab === 'products') {
+      matches.sort((a, b) => (b.productNumber ?? 0) - (a.productNumber ?? 0));
+    }
+    return matches;
+  }, [products, query, tab]);
   const stockRows = useMemo(() => availableStockRows(products), [products]);
   const stockByProduct = useMemo(() => {
     const totals = new Map<string, { beforeGst: number; gst: number; total: number }>();
