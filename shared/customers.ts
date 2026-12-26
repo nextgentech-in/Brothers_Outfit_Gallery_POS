@@ -12,6 +12,7 @@ export type Customer = {
   address?: string;
   rewardRule?: RewardRule;
   coinBalance?: number;
+  missingRateBills?: string[];
 };
 
 // Date-only values stay in YYYY-MM-DD form; birthdays must not shift with time zones.
@@ -33,7 +34,8 @@ export function displayBirthDate(value: string) {
   return validBirthDate(value) ? birthDay.format(new Date(`${value}T00:00:00Z`)) : '—';
 }
 
-export type CustomerFilter = { query?: string; source?: 'all' | 'website' | 'pos'; birthday?: 'all' | 'today' | 'month' };
+export type CustomerSort = 'name' | 'coins';
+export type CustomerFilter = { sort?: CustomerSort; missingRate?: boolean; query?: string; source?: 'all' | 'website' | 'pos'; birthday?: 'all' | 'today' | 'month' };
 
 /** The Customers screen's search and filters. The server applies them, so they cover every customer, not one page. */
 export function matchesCustomer(customer: Customer, filter: CustomerFilter, today = shopDate()) {

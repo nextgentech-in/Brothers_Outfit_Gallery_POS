@@ -1,5 +1,5 @@
-import { priceBillLine, setBillTotal } from '../shared/billPricing.js';
-import { isHiddenWebsiteOrder } from '../shared/orderVisibility.js';
+import { recordedUnitCost, priceBillLine, setBillTotal } from '../shared/billPricing.js';
+import { isCancelledOrder, isHiddenWebsiteOrder } from '../shared/orderVisibility.js';
 import { earnedPoints } from '../shared/rewards.js';
 import { configuredRewardRule, readRewardBalance, rewardAccount, rewardDefaults, rewardRule, writeRewardBalance } from './rewards.js';
 import { paymentBreakdown } from '../shared/payments.js';
@@ -415,8 +415,26 @@ async function coinBalances(db: Firestore, customers: Customer[], everyone: bool
     db.collection('erp_loyaltyAccounts').where(FieldPath.documentId(), 'in', keys.slice(i * 30, i * 30 + 30)).get()));
   return new Map(chunks.flatMap(chunk => chunk.docs).map(d => [d.id, Math.max(0, Number(d.data().balance || 0))]));
 }
+async function billsMissingPurchaseRates(db: Firestore) {
+  const bills = new Map<string, string[]>();
+  const orders = await db.collection('orders').select('items', 'status', 'shipmentStatus', 'cancelledAt', 'canceledAt',
+    'customerKey', 'customerPhone', 'userPhone', 'shippingAddress.phone', 'customerEmail', 'userEmail').get();
+  for (const doc of orders.docs) {
+    const order = doc.data();
+    if (isCancelledOrder(order) || !Array.isArray(order.items)) continue;
+    const missing = order.items.some(line => recordedUnitCost(line) === undefined);
+    if (!missing) continue;
+    const key = order.customerKey || customerKey(order.customerPhone || order.userPhone || order.shippingAddress?.phone, order.customerEmail || order.userEmail);
+    if (!key) continue;
+    const existing = bills.get(key);
+    if (existing) existing.push(doc.id);
+    else bills.set(key, [doc.id]);
+  }
+  return bills;
+}
 const customerListSchema = z.object({
   limit: z.coerce.number().int().min(1).max(5000).optional(), cursor: z.string().max(2000).optional(), q: z.string().trim().max(200).optional(),
+  sort: z.enum(['name', 'coins']).optional(), missingRate: z.enum(['0', '1']).optional(),
   source: z.enum(['all', 'website', 'pos']).optional(), birthday: z.enum(['all', 'today', 'month']).optional(), coins: z.enum(['0', '1']).optional()
 });
 // With a limit: one page for the Customers screen, searched and filtered across every customer.
@@ -425,12 +443,26 @@ commerceRouter.get('/customers', async (req, res) => {
   const parsed = customerListSchema.safeParse(req.query);
   if (!parsed.success) { res.status(400).json({ error: 'Check the customer search and filters.' }); return; }
   try {
-    const db = firebase().db, { limit, cursor, q, source, birthday, coins } = parsed.data;
+    const db = firebase().db, { limit, cursor, q, source, birthday, coins, sort, missingRate } = parsed.data;
+    if (missingRate === '1' && !['owner', 'manager'].includes(res.locals.owner?.role)) {
+      res.status(403).json({ error: 'An owner or manager can view purchase-rate details.' }); return;
+    }
     const [users, profiles] = await Promise.all([db.collection('users').get(), readCustomerProfileDocs(db)]);
     const directory = customerDirectory(users.docs.map(d => ({ id: d.id, data: d.data() })), profiles.docs.map(d => ({ id: d.id, data: d.data() })));
-    const matches = directory.filter(customer => matchesCustomer(customer, { query: q, source, birthday }));
-    const page = customerPage(matches, limit ?? matches.length, cursor);
-    const balances = coins === '0' ? undefined : await coinBalances(db, page.items, !limit || limit > 300);
+    let matches = directory.filter(customer => matchesCustomer(customer, { query: q, source, birthday }));
+    if (missingRate === '1' && matches.length) {
+      const bills = await billsMissingPurchaseRates(db);
+      matches = matches.flatMap(customer => {
+        const missingRateBills = bills.get(customer.customerKey || '');
+        return missingRateBills ? [{ ...customer, missingRateBills }] : [];
+      });
+    }
+    if (sort === 'coins' && matches.length) {
+      const balances = await coinBalances(db, matches, matches.length > 300);
+      matches = matches.map(customer => ({ ...customer, coinBalance: balances.get(customer.customerKey || '') || 0 }));
+    }
+    const page = customerPage(matches, limit ?? matches.length, cursor, sort);
+    const balances = sort === 'coins' || coins === '0' ? undefined : await coinBalances(db, page.items, !limit || limit > 300);
     res.set('Cache-Control', 'private, no-store').json({ total: directory.length, matched: matches.length, nextCursor: page.nextCursor,
       items: balances ? page.items.map(customer => ({ ...customer, coinBalance: balances.get(customer.customerKey || '') || 0 })) : page.items });
   }

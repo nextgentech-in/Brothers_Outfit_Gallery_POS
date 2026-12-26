@@ -44,3 +44,10 @@ export function setBillTotal<T extends BillPricing>(lines: T[], total: number): 
     return { ...line, ...priceBillLine(line.quantity, line.mrp, nextAmount / 100, 'amount') };
   });
 }
+
+/** Recorded unit cost on a sold line, including the legacy purchase-price field. */
+export function recordedUnitCost(line?: { costKnown?: unknown; unitCost?: unknown; costPrice?: unknown }) {
+  if (line?.costKnown === true && typeof line.unitCost === 'number') return line.unitCost;
+  if (typeof line?.costPrice === 'number' && line.costPrice > 0) return line.costPrice;
+  return undefined;
+}

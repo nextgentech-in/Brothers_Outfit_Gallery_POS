@@ -86,6 +86,26 @@ test('search and filters cover customers beyond the first page', async () => {
   assert.ok(next.items.every(c => c.fullName.includes('Customer 1') && !common.items.some(old => old.id === c.id)));
 });
 
+test('coins sort across pages and missing rates match historical bills', async () => {
+  const first = await get('/customers?limit=1&sort=coins');
+  assert.equal(first.items[0].fullName, 'Zoya Last');
+  const next = await get(`/customers?limit=1&sort=coins&cursor=${first.nextCursor}`);
+  assert.equal(next.items[0].coinBalance, 0);
+  const bill = { customerPhone: phoneOf(1599), items: [{ costKnown: false, unitCost: 0 }] };
+  records.set('orders/unknown-rate', bill);
+  records.set('orders/known-zero', { ...bill, items: [{ costKnown: true, unitCost: 0 }] });
+  records.set('orders/legacy-cost', { ...bill, items: [{ costPrice: 45 }] });
+  records.set('orders/cancelled', { ...bill, status: 'Cancelled' });
+  try {
+    const missing = await get('/customers?missingRate=1&sort=coins&limit=100');
+    assert.equal(missing.matched, 1);
+    assert.equal(missing.items[0].fullName, 'Zoya Last');
+    assert.deepEqual(missing.items[0].missingRateBills, ['unknown-rate']);
+  } finally {
+    for (const id of ['unknown-rate', 'known-zero', 'legacy-cost', 'cancelled']) records.delete('orders/' + id);
+  }
+});
+
 test('customers added or deleted between two pages cause no repeat and no gap', async () => {
   const original = (await get('/customers?coins=0')).items.map(c => c.id);
   const first = await get('/customers?limit=100');

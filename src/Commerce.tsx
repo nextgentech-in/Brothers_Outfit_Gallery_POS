@@ -449,7 +449,10 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
   const [messageCustomer, setMessageCustomer] = useState<Customer | null>(null);
   const [customerSource, setCustomerSource] = useState<'all' | 'website' | 'pos'>('all');
   const [birthdayFilter, setBirthdayFilter] = useState<NonNullable<CustomerFilter['birthday']>>('all');
-  const customerList = useCustomerPages(tab === 'customers', { query, source: customerSource, birthday: birthdayFilter });
+  const [customerSort, setCustomerSort] = useState<NonNullable<CustomerFilter['sort']>>('coins');
+  const [missingRate, setMissingRate] = useState(false);
+  const showMissingRates = missingRate && (role === 'owner' || role === 'manager');
+  const customerList = useCustomerPages(tab === 'customers', { query, source: customerSource, birthday: birthdayFilter, sort: customerSort, missingRate: showMissingRates });
   const [creditDueDate, setCreditDueDate] = useState(dueDateAfter(7));
   const [creditWhatsAppOptIn, setCreditWhatsAppOptIn] = useState(false);
   const [whatsappOptIn, setWhatsAppOptIn] = useState(false);
@@ -986,6 +989,8 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
     {tab === 'customers' && role !== 'cashier' && <CustomerRewardsSettings />}
     {tab === 'customers' && <div className="glass table-panel"><div className="commerce-toolbar customer-toolbar">
       <label className="field-search"><Search size={16} /><input placeholder="Search customer" value={query} onChange={e => setQuery(e.target.value)} /></label>
+      <label className="birthday-filter">Sort customers<select value={customerSort} onChange={event => setCustomerSort(event.target.value as typeof customerSort)}><option value="coins">Coins: highest first</option><option value="name">Name: A–Z</option></select></label>
+      {(role === 'owner' || role === 'manager') && <label className="birthday-filter">Purchase rate<select value={showMissingRates ? 'missing' : 'all'} onChange={event => setMissingRate(event.target.value === 'missing')}><option value="all">All customers</option><option value="missing">Missing on a bill</option></select></label>}
       <label className="birthday-filter">Source<select value={customerSource} onChange={event => setCustomerSource(event.target.value as typeof customerSource)}><option value="all">All sources</option><option value="website">Website</option><option value="pos">POS</option></select></label>
       <label className="birthday-filter">Birthdays<select aria-label="Birthday filter" value={birthdayFilter} onChange={event => setBirthdayFilter(event.target.value as typeof birthdayFilter)}><option value="all">All customers</option><option value="today">Today</option><option value="month">This month</option></select></label>
       <span role="status">{customerList.busy && !customerList.items.length ? 'Loading customers…' : `Showing ${customerList.items.length} of ${customerList.matched}${customerList.matched === customerList.total ? '' : ` matching (${customerList.total} in all)`}`}</span>
@@ -993,7 +998,7 @@ export function CommerceView({ tab, role }: { tab: string; role?:string }) {
       {customerList.error && <p className="error-banner" role="alert">{customerList.error}</p>}
       <p className="microcopy">Choose WhatsApp in the Action column to prepare a message. You review the draft and send it from your own WhatsApp account.</p>
       <div className="table-wrap"><table><thead><tr><th>Name</th><th>Mobile number</th><th>Email</th><th>Date of birth</th><th>Birthday offers</th><th>Coins</th><th>Action</th></tr></thead><tbody>{customerList.items.map(customer => <tr key={customer.id}>
-        <td>{customer.fullName || '—'}</td><td>{customer.phone || '—'}</td><td>{customer.email || '—'}</td>
+        <td>{customer.fullName || '—'}{showMissingRates && customer.missingRateBills && <small>Missing purchase rate on {customer.missingRateBills.join(', ')}</small>}</td><td>{customer.phone || '—'}</td><td>{customer.email || '—'}</td>
         <td>{displayBirthDate(customer.dateOfBirth)}{customer.dateOfBirth && customer.dateOfBirth.slice(5) === today.slice(5) && <small className="birthday-today">Birthday today</small>}</td>
         <td><span className={customer.birthdayOffersOptIn ? 'credit-green' : 'muted'}>{customer.birthdayOffersOptIn ? 'Opted in' : 'Not opted in'}</span></td>
         <td><strong>{(customer.coinBalance ?? 0).toLocaleString('en-IN')} coins</strong><small>{customer.rewardRule ? `${customer.rewardRule.rate}% on every bill` : 'Default earn rate'}</small>{role !== 'cashier' && (customer.coinBalance ?? 0) > 0 && mobileNumber(customer.phone) && <button type="button" className="button secondary sm coin-reset-button" onClick={() => { const choice = askCoinReset(customer); if (choice) void act('customers/coins/reset', { requestId: requestId(), phone: customer.phone, ...(choice.coins ? { coins: choice.coins } : {}) }, choice.label); }}><RefreshCw size={13} />Reset coins</button>}</td>

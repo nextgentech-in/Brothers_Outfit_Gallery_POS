@@ -1,3 +1,4 @@
+import { recordedUnitCost } from '../shared/billPricing.js';
 import { Router } from 'express';
 import { isCancelledOrder } from '../shared/orderVisibility.js';
 import { type DocumentData } from 'firebase-admin/firestore';
@@ -125,10 +126,9 @@ reportsRouter.get('/reports/dashboard-summary', async (req, res) => {
       const items = Array.isArray(o.items) ? o.items : [];
       for (const item of items) {
         const qty = Number(item.quantity || 1);
-        if (item.costKnown === true && typeof item.unitCost === 'number') {
-          orderCogsPaise += paise(item.unitCost) * qty;
-        } else if (item.costPrice !== undefined && typeof item.costPrice === 'number' && item.costPrice > 0) {
-          orderCogsPaise += paise(item.costPrice) * qty;
+        const unitCost = recordedUnitCost(item);
+        if (unitCost !== undefined) {
+          orderCogsPaise += paise(unitCost) * qty;
         } else {
           hasIncompleteCost = true;
         }
@@ -822,10 +822,9 @@ reportsRouter.get('/reports/bill-profit', async (req, res) => {
       let hasMissingCost = false;
 
       for (const line of lines) {
-        if (line.costKnown === true && typeof line.unitCost === 'number') {
-          billCogs += paise(line.unitCost) * Number(line.quantity || 1);
-        } else if (line.costPrice !== undefined && typeof line.costPrice === 'number' && line.costPrice > 0) {
-          billCogs += paise(line.costPrice) * Number(line.quantity || 1);
+        const unitCost = recordedUnitCost(line);
+        if (unitCost !== undefined) {
+          billCogs += paise(unitCost) * Number(line.quantity || 1);
         } else {
           hasMissingCost = true;
         }

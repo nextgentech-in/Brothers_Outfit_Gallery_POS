@@ -1,7 +1,7 @@
 import { configuredRewardRule } from './rewards.js';
 import { customerKey } from './customerIdentity.js';
 import { decodeCursor, encodeCursor } from './paging.js';
-import { mobileNumber, shopDate, validBirthDate, type Customer } from '../shared/customers.js';
+import { mobileNumber, shopDate, validBirthDate, type Customer, type CustomerSort } from '../shared/customers.js';
 
 type CustomerRecord = { id: string; data: Record<string, unknown> };
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
@@ -55,11 +55,17 @@ function compareCustomers(a: Pick<Customer, 'fullName' | 'id'>, b: Pick<Customer
 
 /** One page of the directory. The position is the last customer shown, not a row number, so customers
  *  added or removed between two pages never cause a repeat or a gap. */
-export function customerPage(directory: Customer[], limit: number, cursor?: string) {
+export function customerPage(directory: Customer[], limit: number, cursor?: string, sort: CustomerSort = 'name') {
   const position = decodeCursor(cursor);
-  if (position && !(typeof position[0] === 'string' && typeof position[1] === 'string')) decodeCursor('!');
-  const after = position && { fullName: position[0] as string, id: position[1] as string };
-  const start = after ? directory.findIndex(customer => compareCustomers(customer, after) > 0) : 0;
-  const items = start < 0 ? [] : directory.slice(start, start + limit), last = items.at(-1);
-  return { items, nextCursor: last && start + limit < directory.length ? encodeCursor([last.fullName, last.id]) : null };
+  if (position && (typeof position[0] !== 'string' || typeof position[1] !== 'string' ||
+      (sort === 'coins' ? position.length !== 3 || !Number.isFinite(position[2]) : position.length !== 2))) decodeCursor('!');
+  const compare = (a: Pick<Customer, 'fullName' | 'id' | 'coinBalance'>, b: typeof a) =>
+    (sort === 'coins' ? (b.coinBalance ?? 0) - (a.coinBalance ?? 0) : 0) || compareCustomers(a, b);
+  const ordered = sort === 'coins' ? [...directory].sort(compare) : directory;
+  const after = position && { fullName: position[0] as string, id: position[1] as string, coinBalance: position[2] as number };
+  const start = after ? ordered.findIndex(customer => compare(customer, after) > 0) : 0;
+  const items = start < 0 ? [] : ordered.slice(start, start + limit), last = items.at(-1);
+  const nextCursor = last && start + limit < ordered.length
+    ? encodeCursor([last.fullName, last.id, ...(sort === 'coins' ? [last.coinBalance ?? 0] : [])]) : null;
+  return { items, nextCursor };
 }

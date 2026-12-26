@@ -9,7 +9,7 @@ const empty: CustomerList = { items: [], total: 0, matched: 0, nextCursor: null 
 let lastFirstPage = empty;
 
 /** The Customers screen's list: 100 at a time from the server, which also searches and filters every customer. */
-export function useCustomerPages(enabled: boolean, { query = '', source = 'all', birthday = 'all' }: CustomerFilter) {
+export function useCustomerPages(enabled: boolean, { query = '', source = 'all', birthday = 'all', sort = 'coins', missingRate = false }: CustomerFilter) {
   const [list, setList] = useState(lastFirstPage), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const latest = useRef(0), shown = useRef(list), loadedQuery = useRef(query);
   shown.current = list;
@@ -18,11 +18,11 @@ export function useCustomerPages(enabled: boolean, { query = '', source = 'all',
     const request = ++latest.current;
     setBusy(true); setError('');
     try {
-      const params = new URLSearchParams({ limit: String(limit), q: query.trim(), source, birthday, ...(cursor ? { cursor } : {}) });
+      const params = new URLSearchParams({ limit: String(limit), q: query.trim(), source, birthday, sort, missingRate: missingRate ? '1' : '0', ...(cursor ? { cursor } : {}) });
       const page = await readAdmin<CustomerList>(`customers?${params}`);
       // A newer search or page has started since; its answer is the one to show.
       if (request !== latest.current) return;
-      if (!cursor && limit === CUSTOMERS_PER_PAGE && !query.trim() && source === 'all' && birthday === 'all') lastFirstPage = page;
+      if (!cursor && limit === CUSTOMERS_PER_PAGE && !query.trim() && source === 'all' && birthday === 'all' && sort === 'coins' && !missingRate) lastFirstPage = page;
       setList(old => {
         if (!cursor) return page;
         const known = new Set(old.items.map(customer => customer.id));
@@ -30,12 +30,14 @@ export function useCustomerPages(enabled: boolean, { query = '', source = 'all',
       });
     } catch (cause) { if (request === latest.current) setError((cause as Error).message); }
     finally { if (request === latest.current) setBusy(false); }
-  }, [query, source, birthday]);
+  }, [query, source, birthday, sort, missingRate]);
 
   useEffect(() => {
     if (!enabled) return;
     // Wait for a pause in typing; opening the screen or changing a filter loads straight away.
     const delay = loadedQuery.current === query ? 0 : 250;
+    setList(empty);
+    setBusy(true);
     const timer = window.setTimeout(() => { loadedQuery.current = query; void fetchPage(CUSTOMERS_PER_PAGE, null); }, delay);
     return () => { window.clearTimeout(timer); latest.current++; };
   }, [enabled, query, fetchPage]);
