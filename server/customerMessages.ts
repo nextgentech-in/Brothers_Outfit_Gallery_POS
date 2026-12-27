@@ -11,9 +11,19 @@ export function queueCustomerMessage(db: Firestore, tx: Transaction, id: string,
   tx.create(db.collection('erp_customerMessages').doc(id), { ...details, status: details.consent ? 'pending' : 'consent_missing',
     attempts: 0, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
 }
+export function queueGroupInvite(db: Firestore, tx: Transaction, commandId: string, customerKey: string, name: string, phone: string) {
+  const id = 'invite_' + commandId;
+  tx.create(db.collection('erp_customerMessages').doc(id), {
+    customerKey, name, phone, action: 'WhatsApp group invitation', consent: true,
+    message: 'Follow this link to join my WhatsApp group: https://chat.whatsapp.com/HuUrqwT0uVP4qmHRljcm6c?s=sw&p=a&iam=2',
+    status: 'awaiting_device', attempts: 0, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp()
+  });
+  return id;
+}
 export async function deliverCustomerMessage(db: Firestore, id: string) {
   const ref = db.collection('erp_customerMessages').doc(id);
-  const cloud = customerMessagesReady();
+  const invite = id.startsWith('invite_');
+  const cloud = !invite && customerMessagesReady();
   const linked = !cloud && Boolean((await db.collection('erp_privateDevices').doc('whatsapp').get()).data()?.linked);
   if (!cloud && !linked) {
     const snap = await ref.get();
@@ -27,9 +37,9 @@ export async function deliverCustomerMessage(db: Firestore, id: string) {
         tx.update(ref, { status: 'unknown', error: 'worker_interrupted', updatedAt: FieldValue.serverTimestamp() });
       return null;
     }
-    if (event.status !== 'pending') return null;
+    if (event.status !== (invite ? 'awaiting_device' : 'pending')) return null;
     const profile = await tx.get(db.collection('erp_customerProfiles').doc(String(event.customerKey)));
-    if (!event.consent || profile.data()?.creditWhatsAppOptIn !== true || !mobileNumber(String(event.phone || ''))) {
+    if (!event.consent || (invite ? !profile.exists : profile.data()?.creditWhatsAppOptIn !== true) || !mobileNumber(String(event.phone || ''))) {
       tx.update(ref, { status: 'consent_missing', updatedAt: FieldValue.serverTimestamp() }); return null;
     }
     tx.update(ref, { status: 'processing', attempts: Number(event.attempts || 0) + 1,
@@ -78,11 +88,13 @@ export async function deliverCustomerMessage(db: Firestore, id: string) {
 }
 export async function processCustomerMessages(db: Firestore) {
   const cloud = customerMessagesReady();
-  const linked = !cloud && Boolean((await db.collection('erp_privateDevices').doc('whatsapp').get()).data()?.linked);
+  const linked = Boolean((await db.collection('erp_privateDevices').doc('whatsapp').get()).data()?.linked);
   if (!cloud && !linked) return { processed: 0, configured: false };
   const pending = await db.collection('erp_customerMessages').where('status', 'in', ['pending', 'processing']).limit(20).get();
-  for (const doc of pending.docs) await deliverCustomerMessage(db, doc.id);
-  return { processed: pending.size, configured: true };
+  const invites = linked ? await db.collection('erp_customerMessages').where('status', '==', 'awaiting_device').limit(20).get() : null;
+  const docs = [...pending.docs, ...(invites?.docs ?? [])];
+  for (const doc of docs) await deliverCustomerMessage(db, doc.id);
+  return { processed: docs.length, configured: true };
 }
 
 export async function whatsappConnectionStatus() {

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue, type Firestore, type QueryDocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { firebase } from './firebase.js';
+import { deliverCustomerMessage, queueGroupInvite } from './customerMessages.js';
 import { idempotent } from './transactions.js';
 import { summarize, paise } from '../shared/reports.js';
 import { shopDate, validBirthDate, mobileNumber } from '../shared/customers.js';
@@ -139,7 +140,7 @@ operationsRouter.post('/customers/reward-settings', async (req, res) => {
 });
 
 operationsRouter.post('/customers/create',async(req,res)=>{
- const parsed=z.object({requestId,phone:z.string().max(20).refine(v=>Boolean(mobileNumber(v)),'Enter a valid mobile number.'),name:z.string().trim().min(1,'Enter the customer name.').max(120),email:z.union([z.email('Enter a valid email address.'),z.literal('')]).default(''),dateOfBirth:z.string().max(10).default(''),birthdayOffersOptIn:z.boolean().default(false),address:z.string().trim().max(300).default(''),rewardRule:rewardRuleSchema.nullable().optional()}).strict().safeParse(req.body);
+ const parsed=z.object({requestId,sendGroupInvite:z.boolean().optional(),phone:z.string().max(20).refine(v=>Boolean(mobileNumber(v)),'Enter a valid mobile number.'),name:z.string().trim().min(1,'Enter the customer name.').max(120),email:z.union([z.email('Enter a valid email address.'),z.literal('')]).default(''),dateOfBirth:z.string().max(10).default(''),birthdayOffersOptIn:z.boolean().default(false),address:z.string().trim().max(300).default(''),rewardRule:rewardRuleSchema.nullable().optional()}).strict().safeParse(req.body);
  if (!parsed.success) { res.status(422).json({ error: parsed.error.issues[0]?.message || 'Check the customer details and rewards rule.' }); return; }
  const { dateOfBirth, birthdayOffersOptIn } = parsed.data;
  if ((dateOfBirth || birthdayOffersOptIn) && !validBirthDate(dateOfBirth)) {
@@ -147,13 +148,16 @@ operationsRouter.post('/customers/create',async(req,res)=>{
  }
  try{
    const db=firebase().db,input=parsed.data,phone=mobileNumber(input.phone),key=customerKey(phone,'');
-   res.status(201).json(await idempotent(db,'customer_create',input.requestId,input,async tx=>{
+   const result = await idempotent(db,'customer_create',input.requestId,input,async (tx, command)=>{
      const ref=db.collection('erp_customerProfiles').doc(key),existing=await tx.get(ref);
      if(existing.exists)reject('A customer with this mobile number already exists.',409);
      markProfilesChanged(db,tx);
      tx.create(ref,{customerKey:key,posCustomer:true,name:input.name,phone,email:input.email,dateOfBirth:input.dateOfBirth,birthdayOffersOptIn:input.birthdayOffersOptIn,...(input.address?{address:input.address}:{}),...(input.rewardRule!==undefined?{rewardRule:input.rewardRule}:{}),createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
-     return {customerKey:key,created:true};
-   }));
+     const inviteId = input.sendGroupInvite ? queueGroupInvite(db, tx, command.id, key, input.name, phone) : undefined;
+     return {customerKey:key,created:true, ...(inviteId ? {inviteId} : {})};
+   });
+   if (result.inviteId) await deliverCustomerMessage(db, result.inviteId).catch(() => undefined);
+   res.status(201).json(result);
  }catch(e){fail(res,e);}
 });
 operationsRouter.post('/customers/update',async(req,res)=>{

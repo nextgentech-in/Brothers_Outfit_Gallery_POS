@@ -6,7 +6,7 @@ import { firebase } from './firebase.js';
 import { customerKey } from './customerIdentity.js';
 import { idempotent } from './transactions.js';
 import { appendCreditEntry, ledgerEntry, readCreditState } from './creditLedger.js';
-import { deliverCustomerMessage, processCustomerMessages, queueCustomerMessage, whatsappConnectionStatus } from './customerMessages.js';
+import { deliverCustomerMessage, processCustomerMessages, queueGroupInvite, queueCustomerMessage, whatsappConnectionStatus } from './customerMessages.js';
 import { mobileNumber, shopDate, validBirthDate } from '../shared/customers.js';
 import { creditSummary, validDueDate, type CreditCustomer } from '../shared/credit.js';
 import { markProfilesChanged, readCustomerProfileDocs } from './customerProfiles.js';
@@ -56,7 +56,7 @@ creditRouter.get('/credit/customers/:customerKey', async (req, res) => {
 });
 const createSchema = z.object({ requestId, name: z.string().trim().min(1).max(120), phone: z.string().max(20).refine(value => Boolean(mobileNumber(value)), 'Enter a valid mobile number.'),
   dateOfBirth: z.string().refine(value => validBirthDate(value), 'Enter a valid date of birth.'),
-  openingAmount: amount.default(0), dueDate: dueDate.optional(), creditWhatsAppOptIn: z.boolean().default(false) }).strict()
+  sendGroupInvite: z.boolean().optional(), openingAmount: amount.default(0), dueDate: dueDate.optional(), creditWhatsAppOptIn: z.boolean().default(false) }).strict()
   .refine(value => !value.openingAmount || Boolean(value.dueDate), 'A due date is required for opening credit.');
 creditRouter.post('/credit/customers', async (req, res) => {
   const parsed = createSchema.safeParse(req.body);
@@ -64,7 +64,7 @@ creditRouter.post('/credit/customers', async (req, res) => {
   const input = parsed.data;
   try {
     const db = firebase().db, key = customerKey(input.phone, ''), eventId = `customer_${hash(input.requestId)}`;
-    const result = await idempotent(db, 'credit_customer', input.requestId, input, async tx => {
+    const result = await idempotent(db, 'credit_customer', input.requestId, input, async (tx, command) => {
       const profileRef = db.collection('erp_customerProfiles').doc(key);
       const profile = await tx.get(profileRef);
       if (profile.exists) throw Object.assign(new Error('This mobile number already has a customer profile. Select that customer to add credit.'), { status: 409 });
@@ -78,9 +78,11 @@ creditRouter.post('/credit/customers', async (req, res) => {
       queueCustomerMessage(db, tx, eventId, { customerKey: key, name: input.name, phone: mobileNumber(input.phone),
         action: input.openingAmount ? 'Account created with opening credit' : 'Customer account created', amount: input.openingAmount,
         balance: summary.balance, dueDate: summary.nextDueDate || '', consent: input.creditWhatsAppOptIn });
-      return { customerKey: key, balance: summary.balance };
+      const inviteId = input.sendGroupInvite ? queueGroupInvite(db, tx, command.id, key, input.name, mobileNumber(input.phone)) : undefined;
+      return { customerKey: key, balance: summary.balance, ...(inviteId ? {inviteId} : {}) };
     });
     const message = await deliverCustomerMessage(db, eventId).catch(() => ({ status: 'pending' }));
+    if (result.inviteId) await deliverCustomerMessage(db, result.inviteId).catch(() => undefined);
     res.status(201).json({ ...result, message });
   } catch (error) { fail(res, error); }
 });
@@ -142,14 +144,14 @@ creditRouter.post('/whatsapp/process', async (_req, res) => {
   try { res.json(await processCustomerMessages(firebase().db)); } catch (error) { fail(res, error); }
 });
 creditRouter.post('/whatsapp/retry', async (req, res) => {
-  const parsed = z.object({ eventId: z.string().regex(/^(customer|credit)_[a-f0-9]{64}$/) }).strict().safeParse(req.body);
+  const parsed = z.object({ eventId: z.string().regex(/^(customer|credit|invite)_[a-f0-9]{64}$/) }).strict().safeParse(req.body);
   if (!parsed.success) { res.status(422).json({ error: 'Select a failed customer message.' }); return; }
   try {
     const db = firebase().db, ref = db.collection('erp_customerMessages').doc(parsed.data.eventId);
     await db.runTransaction(async tx => {
       const event = await tx.get(ref);
       if (event.data()?.status !== 'failed') throw Object.assign(new Error('Only a confirmed rejected message can be retried.'), { status: 409 });
-      tx.update(ref, { status: 'pending', error: null, updatedAt: FieldValue.serverTimestamp() });
+      tx.update(ref, { status: parsed.data.eventId.startsWith('invite_') ? 'awaiting_device' : 'pending', error: null, updatedAt: FieldValue.serverTimestamp() });
     });
     res.json(await deliverCustomerMessage(db, parsed.data.eventId));
   } catch (error) { fail(res, error); }

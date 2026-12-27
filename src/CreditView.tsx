@@ -31,7 +31,7 @@ export function CreditForm({ mode, customer, onClose, onSaved }: { mode: FormMod
     if (!command.current) {
       const fields = new FormData(event.currentTarget);
       command.current = mode === 'customer' ? { requestId: crypto.randomUUID(), name: String(fields.get('name') || ''), phone: String(fields.get('phone') || ''),
-        dateOfBirth: String(fields.get('dateOfBirth') || ''), openingAmount: Number(amount || 0), ...(Number(amount) > 0 ? { dueDate: date } : {}), creditWhatsAppOptIn: fields.get('notify') === 'on' }
+        dateOfBirth: String(fields.get('dateOfBirth') || ''), sendGroupInvite: fields.get('invite') === 'on', openingAmount: Number(amount || 0), ...(Number(amount) > 0 ? { dueDate: date } : {}), creditWhatsAppOptIn: fields.get('notify') === 'on' }
         : { requestId: crypto.randomUUID(), customerKey: customer!.customerKey, kind: mode, amount: Number(amount), note: String(fields.get('note') || ''),
           ...(mode === 'credit' ? { dueDate: date } : { paymentMethod: fields.get('method') }) };
     }
@@ -57,6 +57,7 @@ export function CreditForm({ mode, customer, onClose, onSaved }: { mode: FormMod
         {(mode === 'credit' || (mode === 'customer' && Number(amount) > 0)) && <CreditDueFields value={date} onChange={setDate} />}
         {mode === 'payment' && <label>Payment method<select name="method" aria-label="Payment method"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option></select></label>}
         {mode !== 'customer' && <label>Note (optional)<input name="note" maxLength={300} placeholder="Bill reference or payment note" /></label>}
+        {mode === 'customer' && <label className="check-row"><input name="invite" type="checkbox" defaultChecked />Send WhatsApp group invite after saving</label>}
         {mode === 'customer' && <label className="check-row"><input name="notify" type="checkbox" />Customer agrees to automatic account, credit and payment updates on WhatsApp</label>}
       </fieldset>
       {error && <p className="error-banner" role="alert">{error}</p>}{uncertain && <p role="status">The result is unconfirmed. Retry the same entry to check it safely; its reference is retained.</p>}

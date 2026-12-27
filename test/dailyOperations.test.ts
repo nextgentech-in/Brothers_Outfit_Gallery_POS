@@ -252,6 +252,7 @@ test('customer coins accumulate on every bill without deductions and reverse cor
 test('customers/create validates input, prevents duplicates, and lists the new POS customer', async () => {
   const payload = {
     requestId: 'create-customer-0001',
+    sendGroupInvite: true,
     name: 'New Shop Buyer',
     phone: '9876501234',
     email: 'buyer@example.com',
@@ -267,6 +268,12 @@ test('customers/create validates input, prevents duplicates, and lists the new P
   assert.equal(created.body.created, true);
   assert.deepEqual((await post('/customers/create', payload)).body, created.body);
   assert.equal((await post('/customers/create', { ...payload, requestId: 'create-customer-dup', phone: '+91 98765 01234' })).status, 409);
+  const invites = [...records].filter(([path]) => path.startsWith('erp_customerMessages/invite_'));
+  assert.equal(invites.length, 1);
+  const invite = invites[0][1];
+  assert.equal(invite.status, 'awaiting_device');
+  assert.equal(invite.phone, '919876501234');
+  assert.equal(invite.message, 'Follow this link to join my WhatsApp group: https://chat.whatsapp.com/HuUrqwT0uVP4qmHRljcm6c?s=sw&p=a&iam=2');
   const directory = await (await fetch(base + '/customers?source=pos&q=New%20Shop%20Buyer')).json();
   const customer = directory.items.find((item: any) => item.fullName === 'New Shop Buyer');
   assert.ok(customer);

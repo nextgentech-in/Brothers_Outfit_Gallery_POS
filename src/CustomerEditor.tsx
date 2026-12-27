@@ -78,6 +78,7 @@ export function AddCustomerDialog({ onClose, onCreated }: {
     try {
       await writeAdmin('customers/create', {
         requestId: crypto.randomUUID(),
+        sendGroupInvite: form.get('invite') === 'on',
         name: String(form.get('name') || '').trim(),
         phone: String(form.get('phone') || '').trim(),
         email: String(form.get('email') || '').trim(),
@@ -97,6 +98,7 @@ export function AddCustomerDialog({ onClose, onCreated }: {
       <header><h2>Add customer</h2><button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}>×</button></header>
       <label>Customer name<input name="name" required maxLength={120} autoComplete="name" placeholder="Full name" autoFocus /></label>
       <label>Mobile number<input name="phone" type="tel" inputMode="tel" required maxLength={20} placeholder="10-digit mobile or country code" /></label>
+      <label className="check-row"><input type="checkbox" name="invite" defaultChecked />Send WhatsApp group invite after saving</label>
       <label>Email<input name="email" type="email" placeholder="Optional" /></label>
       <label>Address<input name="address" maxLength={300} placeholder="Optional" /></label>
       <label>Date of birth<input name="dateOfBirth" type="date" max={shopDate()} min="1900-01-01" /></label>
