@@ -52,10 +52,12 @@ export function BulkWhatsApp() {
     <p>Send to every customer with a valid mobile number. Keep this page open. The first send starts after 10 seconds, then each number is contacted once with a 10-second gap. After every 50 successful sends, the next customer waits one minute.</p>
     <label>Message<textarea rows={4} maxLength={2000} value={message} disabled={busy || progress?.running}
       onChange={event => { setMessage(event.target.value); request.current = ''; }} /></label>
-    <button type="button" className="button whatsapp-send" disabled={!ready || busy || progress?.running || !message.trim()} onClick={() => void start()}>
-      {busy && !progress?.running ? 'Starting…' : 'Send to all customers'}
-    </button>
-    {progress?.running && !progress.stopped && <button type="button" className="button secondary" disabled={busy} onClick={() => void stop()}>Stop sending</button>}
+    <div className="bulk-message-actions">
+      <button type="button" className="button secondary" disabled={busy || !progress?.running || progress.stopped} onClick={() => void stop()}>Stop sending</button>
+      <button type="button" className="button whatsapp-send" disabled={!ready || busy || progress?.running || !message.trim()} onClick={() => void start()}>
+        {busy && !progress?.running ? 'Starting…' : 'Send to all customers'}
+      </button>
+    </div>
     {progress && <p role="status"><strong>{progress.stopped ? (progress.running ? 'Stopping after current send' : 'Stopped') : progress.running ? (progress.sent > 0 && progress.sent % 50 === 0 && progress.nextAt > Date.now() ? 'Batch break' : 'Sending') : 'Finished'}</strong> · {progress.total} recipients · {progress.sent} sent · {progress.failed} failed · {progress.unknown} unconfirmed</p>}
     {error && <p className="error-banner" role="alert">{error}</p>}
   </section>;

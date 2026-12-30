@@ -2493,3 +2493,6 @@ html,body{overflow-x:clip}
 .wish-stat.queued,.wish-item-pill.queued,.wish-item-pill.processing{background:rgba(59,130,246,0.15);color:#2563eb}
 .wish-stat.failed,.wish-item-pill.failed,.wish-stat.unclear,.wish-item-pill.unclear{background:rgba(239,68,68,0.15);color:#dc2626}
 .wish-item-pill{margin-left:6px;text-transform:capitalize}
+
+.bulk-message-actions{display:flex;gap:8px;margin:16px 0}
+.bulk-message-actions .button{min-width:0;white-space:normal}
