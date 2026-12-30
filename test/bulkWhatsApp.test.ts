@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { initializeApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+import { memoryFirestore } from './memoryFirestore.js';
+import { startBulk, tickBulk } from '../server/bulkWhatsApp.js';
+
+test('bulk sends once per normalised number, ten seconds apart, even with repeated starts and ticks', async () => {
+  const db = getFirestore(initializeApp({ projectId: 'demo-bulk' }, 'bulk-test'));
+  const { records } = memoryFirestore(db);
+  records.set('erp_privateDevices/whatsapp', { linked: true });
+  records.set('users/a', { phone: '9000000001' });
+  records.set('users/b', { phone: 'invalid' });
+  records.set('erp_customerProfiles/a', { phone: '+91 9000000001' });
+  records.set('erp_customerProfiles/b', { phone: '9000000002' });
+  await startBulk(db, 'first', 'Shop update');
+  await startBulk(db, 'first', 'Shop update');
+  await assert.rejects(startBulk(db, 'second', 'Another'), /already running/);
+  const active = () => records.get('erp_bulkWhatsApp/active')!;
+  assert.equal(active().total, 2);
+  let time = active().nextAt - 1;
+  const sent: string[] = [];
+  const tick = () => tickBulk(db, async (phone, message) => { assert.equal(message, 'Shop update'); sent.push(phone); }, () => time);
+  await tick(); assert.equal(sent.length, 0);
+  time++;
+  await Promise.all([tick(), tick()]);
+  assert.equal(sent.length, 1);
+  time += 9999;
+  await tick(); assert.equal(sent.length, 1);
+  time++;
+  await tick(); await tick();
+  assert.deepEqual(sent.sort(), ['919000000001', '919000000002']);
+  assert.equal(active().sent, 2);
+  assert.equal(active().running, false);
+});

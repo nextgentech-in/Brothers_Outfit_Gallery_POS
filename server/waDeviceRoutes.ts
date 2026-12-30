@@ -1,9 +1,11 @@
+import { bulkWhatsAppRouter } from './bulkWhatsApp.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { firebase } from './firebase.js';
 import { dispatchNextBirthdayWish, formatBirthdayWish, getBirthdayWishStatus, planBirthdayWishAll, startBirthdayWishAll } from './birthdayWishes.js';
 
 export const deviceRouter = Router();
+deviceRouter.use('/whatsapp/bulk', bulkWhatsAppRouter);
 deviceRouter.use('/whatsapp/device', (_req,res,next) => {
   if (res.locals.owner?.role !== 'owner') { res.status(403).json({error:'Owner access required.'}); return; }
   next();
