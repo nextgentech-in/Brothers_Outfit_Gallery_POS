@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { readAdmin, writeAdmin } from './adminApi';
 
-type Progress = { id: string; running: boolean; total: number; sent: number; failed: number; unknown: number; nextAt: number; leaseUntil: number; message: string };
+type Progress = { id: string; running: boolean; stopped?: boolean; total: number; sent: number; failed: number; unknown: number; nextAt: number; leaseUntil: number; message: string };
 
 export function BulkWhatsApp() {
   const [message, setMessage] = useState('');
@@ -40,15 +40,23 @@ export function BulkWhatsApp() {
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
+  async function stop() {
+    if (!progress) return;
+    setBusy(true);
+    try { setProgress(await writeAdmin<Progress>('whatsapp/bulk/stop', { id: progress.id })); setError(''); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
   return <section className="glass whatsapp-manual-panel">
     <h2>Send a bulk WhatsApp message</h2>
-    <p>Send to every customer with a valid mobile number. Keep this page open. The first send starts after 10 seconds, then each number is contacted once with a 10-second gap.</p>
+    <p>Send to every customer with a valid mobile number. Keep this page open. The first send starts after 10 seconds, then each number is contacted once with a 10-second gap. After every 50 successful sends, the next customer waits one minute.</p>
     <label>Message<textarea rows={4} maxLength={2000} value={message} disabled={busy || progress?.running}
       onChange={event => { setMessage(event.target.value); request.current = ''; }} /></label>
     <button type="button" className="button whatsapp-send" disabled={!ready || busy || progress?.running || !message.trim()} onClick={() => void start()}>
-      {busy ? 'Starting…' : 'Send to all customers'}
+      {busy && !progress?.running ? 'Starting…' : 'Send to all customers'}
     </button>
-    {progress && <p role="status"><strong>{progress.running ? 'Sending' : 'Finished'}</strong> · {progress.total} recipients · {progress.sent} sent · {progress.failed} failed · {progress.unknown} unconfirmed</p>}
+    {progress?.running && !progress.stopped && <button type="button" className="button secondary" disabled={busy} onClick={() => void stop()}>Stop sending</button>}
+    {progress && <p role="status"><strong>{progress.stopped ? (progress.running ? 'Stopping after current send' : 'Stopped') : progress.running ? (progress.sent > 0 && progress.sent % 50 === 0 && progress.nextAt > Date.now() ? 'Batch break' : 'Sending') : 'Finished'}</strong> · {progress.total} recipients · {progress.sent} sent · {progress.failed} failed · {progress.unknown} unconfirmed</p>}
     {error && <p className="error-banner" role="alert">{error}</p>}
   </section>;
 }

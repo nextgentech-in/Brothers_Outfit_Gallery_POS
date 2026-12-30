@@ -42,9 +42,10 @@ export async function tickBulk(db: Firestore, send: Send = async (phone, text) =
     if (!state?.running || state.nextAt > now() || state.leaseUntil > now()) return;
     if (state.leaseUntil) {
       // The worker stopped after claiming a recipient. Never repeat a possibly accepted message.
-      tx.update(ref, { unknown: state.unknown + 1, leaseUntil: 0, running: state.index < state.total, nextAt: now() + interval });
+      tx.update(ref, { unknown: state.unknown + 1, leaseUntil: 0, running: !state.stopped && state.index < state.total, nextAt: now() + interval });
       return;
     }
+    if (state.stopped) return;
     const device = await tx.get(db.collection('erp_privateDevices').doc('whatsapp'));
     if (!device.data()?.linked) throw conflict('Sending paused. Relink the shop WhatsApp device to continue.');
     if (Number(device.data()?.until || 0) > now()) return;
@@ -62,7 +63,20 @@ export async function tickBulk(db: Firestore, send: Send = async (phone, text) =
   await db.runTransaction(async tx => {
     const state = (await tx.get(ref)).data();
     if (!state || state.id !== claim.id || state.index !== claim.index || !state.leaseUntil) return;
-    tx.update(ref, { [outcome]: state[outcome] + 1, leaseUntil: 0, nextAt: now() + interval, running: state.index < state.total });
+    const delay = outcome === 'sent' && (state.sent + 1) % 50 === 0 ? 60_000 : interval;
+    tx.update(ref, { [outcome]: state[outcome] + 1, leaseUntil: 0, nextAt: now() + delay, running: !state.stopped && state.index < state.total });
+  });
+}
+
+export async function stopBulk(db: Firestore, id: string) {
+  const ref = activeRef(db);
+  return db.runTransaction(async tx => {
+    const state = (await tx.get(ref)).data();
+    if (!state || state.id !== id || !state.running) return state ?? null;
+    // Let an already claimed send finish, but prevent all further claims.
+    const patch = { stopped: true, running: Boolean(state.leaseUntil), nextAt: 0 };
+    tx.update(ref, patch);
+    return { ...state, ...patch };
   });
 }
 
@@ -84,6 +98,14 @@ bulkWhatsAppRouter.post('/start', async (req, res) => {
     const blocked = (error as {status?: number}).status === 409;
     res.status(blocked ? 409 : 503).json({ error: blocked ? (error as Error).message : 'Could not start the bulk message.' });
   }
+});
+bulkWhatsAppRouter.post('/stop', async (req, res) => {
+  const id = z.uuid().safeParse(req.body?.id);
+  if (!id.success) { res.status(422).json({ error: 'Select an active bulk message.' }); return; }
+  try {
+    const result = await stopBulk(firebase().db, id.data);
+    res.json(result);
+  } catch { res.status(503).json({ error: 'Could not stop sending. Try again.' }); }
 });
 bulkWhatsAppRouter.post('/tick', async (_req, res) => {
   try { await tickBulk(firebase().db); res.json((await activeRef(firebase().db).get()).data() ?? null); }
