@@ -1,3 +1,4 @@
+import { billTermsText } from '../shared/billTerms.js';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { config } from './config.js';
 import { invoicePdf } from './invoicePdf.js';
@@ -32,8 +33,11 @@ export function receiptCaption(invoice: FirebaseFirestore.DocumentData & { id: s
     payment ? `Payment: ${payment.toUpperCase()}` : '',
     Number(invoice.creditAmount) > 0 && invoice.creditDueDate ? `Udhar due (${invoice.creditDueDate}): ${inr(invoice.creditAmount)}` : ''
   ].filter(Boolean).join('\n');
-  return [header, greeting, itemLines.join('\n'), summary, 'Your receipt PDF is attached above.',
-    `Join our WhatsApp group for new arrivals and offers:\n${WHATSAPP_GROUP_LINK}`].filter(Boolean).join('\n\n');
+  const caption = () => [header, greeting, itemLines.join('\n'), summary, 'Your receipt PDF is attached above.',
+    billTermsText, `Join our WhatsApp group for new arrivals and offers:\n${WHATSAPP_GROUP_LINK}`].filter(Boolean).join('\n\n');
+  // Keep the complete terms in the document caption on long bills. The PDF lists every item.
+  while (itemLines.length && caption().length > 1024) itemLines.pop();
+  return caption();
 }
 const cloudReady = () => /^v\d+\.\d+$/.test(config.whatsapp.graphVersion) &&
   /^\d+$/.test(config.whatsapp.phoneNumberId) && Boolean(config.whatsapp.accessToken);
@@ -57,7 +61,7 @@ export async function sendPdf(invoice: FirebaseFirestore.DocumentData & { id: st
   if (!mediaId) throw Object.assign(new Error('media_id_missing'), { code: 'media_id_missing' });
   const message = await fetch(`${api()}/messages`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: recipient,
-      ...(reply ? { type: 'document', document: { id: mediaId, filename: `${invoice.id}.pdf` } } :
+      ...(reply ? { type: 'document', document: { id: mediaId, filename: `${invoice.id}.pdf`, caption: receiptCaption(invoice) } } :
       { type: 'template', template: { name: config.whatsapp.templateName,
         language: { code: config.whatsapp.templateLanguage }, components: [{ type: 'header', parameters: [
           { type: 'document', document: { id: mediaId, filename: `${invoice.id}.pdf` } }

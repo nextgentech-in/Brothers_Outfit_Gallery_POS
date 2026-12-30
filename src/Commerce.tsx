@@ -1,3 +1,4 @@
+import { billTerms, billSignoff, billTermsText } from '../shared/billTerms';
 import { receiptFormats, type ReceiptFormat } from '../shared/printing';
 import { printDocument, receiptPageCss, usePrintPreference } from './printing';
 import type { BillRewards } from '../shared/rewards';
@@ -106,7 +107,7 @@ export function ReceiptDialog({ invoice, shop, preview = false, onClose }: { inv
   const shopWhatsApp = mobileNumber(String(shop?.whatsapp || ''));
   const requestUrl = !preview && phone && shop?.whatsappReceiptReplies && shopWhatsApp
     ? `https://wa.me/${shopWhatsApp}?text=${encodeURIComponent('BILL ' + invoice.id)}` : '';
-  const whatsappText = [shop?.name || 'Brothers Outfit Gallery', 'Sales receipt ' + invoice.id, ...invoice.lines.map(line => `${line.name || line.sku || 'Item'} (${line.sku || 'Item'}) × ${line.quantity || 0}: ${money(Number(line.price || 0) * Number(line.quantity || 0))}`), discount > 0 ? 'Discount: ' + money(discount) : '', 'Total: ' + money(invoice.total), invoice.billUrl ? 'Open your bill PDF: ' + invoice.billUrl : '', 'Payment: ' + invoice.paymentMethod, 'Thank you for shopping with us.'].filter(Boolean).join('\n') + '\n\nJoin our WhatsApp group for new arrivals and offers:\nhttps://chat.whatsapp.com/HuUrqwT0uVP4qmHRljcm6c';
+  const whatsappText = [shop?.name || 'Brothers Outfit Gallery', 'Sales receipt ' + invoice.id, ...invoice.lines.map(line => `${line.name || line.sku || 'Item'} (${line.sku || 'Item'}) × ${line.quantity || 0}: ${money(Number(line.price || 0) * Number(line.quantity || 0))}`), discount > 0 ? 'Discount: ' + money(discount) : '', 'Total: ' + money(invoice.total), invoice.billUrl ? 'Open your bill PDF: ' + invoice.billUrl : '', 'Payment: ' + invoice.paymentMethod, 'Thank you for shopping with us.', billTermsText].filter(Boolean).join('\n') + '\n\nJoin our WhatsApp group for new arrivals and offers:\nhttps://chat.whatsapp.com/HuUrqwT0uVP4qmHRljcm6c';
   return createPortal(<div className="editor-backdrop print-backdrop" onClick={onClose}><div ref={sheetRef} className={`invoice-sheet glass receipt-${paper}`} role="dialog" aria-modal="true" aria-label={preview ? 'Bill print preview' : `Receipt ${invoice.id}`} onClick={event => event.stopPropagation()}>
     <div className="invoice-actions receipt-toolbar">
       <div className="receipt-toolbar-top">
@@ -185,10 +186,10 @@ export function ReceiptDialog({ invoice, shop, preview = false, onClose }: { inv
       <div className="pb-terms">
         <p>Terms &amp; Conditions</p>
         <ol>
-          <li>Please keep this bill for any exchange or return.</li>
-          <li>Exchange and returns as per shop policy.</li>
-          <li>Sales receipt · GST tax invoice not issued.</li>
+          {billTerms.map(term => <li key={term}>{term}</li>)}
         </ol>
+        <p>{billSignoff}</p>
+        <small>Sales receipt · GST tax invoice not issued.</small>
       </div>
       <p className="pb-thanks">Thank you for shopping with us</p>
       {shop?.phone && <p className="pb-help">For help, call {shop.phone}</p>}

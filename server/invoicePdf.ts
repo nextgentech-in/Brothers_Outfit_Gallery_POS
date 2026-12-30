@@ -1,3 +1,4 @@
+import { billTerms, billSignoff } from '../shared/billTerms.js';
 import type { BillRewards } from '../shared/rewards.js';
 
 type Stamp = { _seconds?: number; seconds?: number };
@@ -139,6 +140,15 @@ export function invoicePdf(invoice: Invoice): Buffer {
   text('Thank you for visiting.', left, y + 24, 12, true);
   text('Keep this receipt for your records. For assistance, contact +91 84602 33020.', left, y + 40, 9, false, muted);
   text('Sales receipt - GST tax invoice not issued', left, y + 54, 8, false, muted);
+
+  y += 76;
+  if (y + 14 * (billTerms.length + 1) > bottom) nextPage(false);
+  text('Terms & Conditions', left, y, 10, true);
+  for (const term of billTerms) {
+    y += 14;
+    text(term, left, y, 9);
+  }
+  text(billSignoff, left, y + 14, 9, true);
 
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
