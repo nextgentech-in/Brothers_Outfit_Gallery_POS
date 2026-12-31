@@ -24,7 +24,7 @@ import {
 import './reports.css';
 
 // Reports components
-const SalesReport = lazy(() => import('./transactions/SalesReport').then(module => ({ default: module.SalesReport })));
+import { SalesReport } from './transactions/SalesReport';
 const PurchasesReport = lazy(() => import('./transactions/PurchasesReport').then(module => ({ default: module.PurchasesReport })));
 const CustomerReturnsReport = lazy(() => import('./transactions/CustomerReturnsReport').then(module => ({ default: module.CustomerReturnsReport })));
 const SupplierReturnsReport = lazy(() => import('./transactions/SupplierReturnsReport').then(module => ({ default: module.SupplierReturnsReport })));

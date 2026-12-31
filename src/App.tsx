@@ -3,6 +3,7 @@ import { ArrowDownUp, ArrowRight, BarChart3, ChevronRight, FileText,
   LayoutDashboard, LockKeyhole, LogOut, PanelLeftClose, PanelLeftOpen, MessageCircle, Moon, Package, RefreshCw, ShieldCheck,
   ShoppingBag, Sun, Truck, Users, Search, type LucideIcon } from 'lucide-react';
 import type { Owner } from '../shared/contracts';
+import { ReportsWorkspace } from './reports/ReportsWorkspace';
 import { BrandLogo } from './BrandLogo';
 
 const CommerceView = lazy(() => import('./Commerce').then(m => ({ default: m.CommerceView })));
@@ -10,7 +11,6 @@ const Dashboard = lazy(() => import('./Dashboard').then(m => ({ default: m.Dashb
 const StaffSettings = lazy(() => import('./StaffSettings').then(m => ({ default: m.StaffSettings })));
 const CreditView = lazy(() => import('./CreditView').then(m => ({ default: m.CreditView })));
 const WhatsAppView = lazy(() => import('./WhatsAppView').then(m => ({ default: m.WhatsAppView })));
-const ReportsWorkspace = lazy(() => import('./reports/ReportsWorkspace').then(m => ({ default: m.ReportsWorkspace })));
 const CommandPalette = lazy(() => import('./CommandPalette').then(m => ({ default: m.CommandPalette })));
 
 async function api<T>(url: string, options?: RequestInit): Promise<T> {
